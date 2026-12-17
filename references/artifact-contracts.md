@@ -34,8 +34,8 @@ the detailed content contract for each staged artifact.
 `NN-research.md` should contain:
 
 - Research question for this round.
-- Source registry updates by `source_id`; `sources.jsonl` remains the canonical source list.
-- Claim and evidence notes by `claim_id` / `evidence_id`; `claims.jsonl` and `evidence.jsonl` remain the canonical evidence registry.
+- Source registry updates by `source_id`; `sources.jsonl` remains the canonical source list (including optional `source_group` to collapse syndicated reposts or derivative citations into independent provenance clusters).
+- Claim and evidence notes by `claim_id` / `evidence_id`; `claims.jsonl` (supporting optional `confidence_prob` in `[0, 1]` and post-hoc `resolved_outcome` in `{0, 1}` for Brier/ECE calibration) and `evidence.jsonl` (supporting optional `verbatim_quote` + `source_text` substring verification alongside the lexical heuristic `claim_has_weak_support`) remain the canonical evidence registry.
 - Framework coverage: one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
 - For each framework dimension: findings, source role, minimum direct evidence, evidence IDs, contradictions, confidence, decision-critical variables tested, and next evidence target.
 - Notes on data quality, freshness, dynamic source reproducibility, source scope, local files read, external-search rationale, and whether Tavily or a fallback search path was used.
@@ -76,7 +76,7 @@ the detailed content contract for each staged artifact.
 - Framework-based synthesis: one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
 - Strongest dimensions, weakest dimensions, cross-dimension judgment, and framework gaps affecting confidence.
 - Action attractiveness vs object quality.
-- Bayesian update and decision tree.
+- Bayesian update (5-level ordinal belief `Very Low / Low / Medium / High / Very High` per core hypothesis with bounded step sizes `prior -> diagnostic strength -> posterior`) and decision tree.
 - Sensitivity And Counterfactuals: key variables, the most conclusion-changing variable, current assumptions, favorable/adverse counterfactuals, evidence needed, desk-researchable gaps, and decision impact.
 - Implied-expectation reverse-check: what current action, price, choice, adoption, dependency, architecture, or commitment already assumes, and what direct evidence would have to support those expectations.
 - Constraint-specific recommendation branches: what changes for different budgets, horizons, risk tolerance, existing exposure, team capacity, reversibility, compliance burden, or other user/context states.
@@ -92,8 +92,8 @@ the detailed content contract for each staged artifact.
 - Persona judgments.
 - Raw decision: exactly one of `Keep`, `Narrow`, `Pivot`, `Kill`, or `Final`.
 - Round evidence quality gate with one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
-- Residual vector `r_q/r_c/r_e/r_h/r_a/r_s/r_j`, each scored 0-3. `0` means resolved for the decision, `1` means minor gap, `2` means material but manageable gap, and `3` means decision-level gap.
-- Target residual for the next round, expected information value of next research, research cost, and `VOI greater than cost: yes/no`.
+- Residual vector `r_q/r_c/r_e/r_h/r_a/r_s/r_j`, each scored 0-3 (`0` resolved, `1` minor gap, `2` decision-level gap, `3` severe blocking gap), distinguishing desk-reducible gaps from external/future gaps, with `Any residual at 3: yes/no` matching the vector.
+- Target residual for the next round, action-flipping expected information value of next research, research cost, and `VOI greater than cost: yes/no` (`Final` is invalid when `VOI greater than cost: yes` or `r_q >= 2`).
 - Hard constraints satisfied, blocking hard constraints, and soft residuals that can be weighted.
 - Evidence coverage, weakest dimensions, implied expectation check and reverse-check, future facts vs desk-researchable gaps, anti-narrative regularizers, decision tree triggers, Bayesian update needed, Kill scope, original question still open, continue/stop implication, and next-round focus.
 - Next-round target.
@@ -108,10 +108,11 @@ the detailed content contract for each staged artifact.
 - Continuation status with machine-readable workflow state, pending approval, resume action, last completed stage, next research target, and why the survey is not final yet.
 - Open questions and source inventory.
 - Framework refinement log.
-- Residual Gate: residual vector, whether any residual is at 3, highest residual, pass/fail/pending status, and the next descent direction.
-- Hard Constraint Gate: whether hard constraints are satisfied, blocking hard constraints, and pass/fail/pending status.
+- Residual Gate: orthogonal EVPPI-anchored ordinal residual vector `r_q/r_c/r_e/r_h/r_a/r_s/r_j`, whether any residual is at 3 (must match the vector), highest residual, non-contradictory pass/fail/pending status, parity with the latest `NN-evolver.md`, and the next heuristic research direction.
+- Hard Constraint Gate: whether non-compensatory hard constraints defining feasible set `F(C)` are satisfied, blocking hard constraints, and non-contradictory pass/fail/pending status matching the latest `NN-evolver.md`.
 - Wiki / Graph Index Status.
-- Final Report Quality Gate after `report.md` exists.
+- Final Report Quality Gate after `report.md` exists (evaluated last in the strict lexicographic hierarchy: `hard constraints > max residual > EVSI stopping net value > calibratable rubric threshold`).
+- Optional `decision-state.json`: structured actions, hard constraints, scenario loss/utility matrix, residual vector & weights, candidate `research_moves` (`evsi`, `cost`, `time_cost`), and rubric subscores verified deterministically by `survey_round.py compute-state` and cross-checked during `check` / `check-final`.
 
 `Continuation Status` must distinguish real blockers from transient host/tool
 approval. Use `Workflow State: awaiting_tool_approval` only while an actual tool

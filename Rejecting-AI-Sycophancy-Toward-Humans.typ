@@ -165,7 +165,7 @@
   title: [Resisting AI Sycophancy in Open-Ended Research: Reconstructing Decision Inquiry with Constraint Optimization],
   subtitle: [A Running Example: "Is Nvidia Worth Buying at the Current Stage?"],
   authors: (
-    ( name: [https://github.com/GoatGit],
+    ( name: [Huaiyuan Yang],
       affiliation: "",
       email: "" ),
     ),
@@ -314,6 +314,12 @@ and can be bought in tranches" sounds balanced. But without implied
 valuation expectations, downside scenarios, position constraints, and
 opposing evidence, it may still be a local-optimum answer.
 
+To upgrade sycophancy from a qualitative description to a measurable quantity, let $theta in Theta$ denote the latent world state (including unknown parameters and future realizations), $pi^*$ the well-calibrated reference belief under complete available evidence, $U^*(a, theta)$ the constraint-reconstructed true utility over feasible action set $F(C)$, and $a^* in arg max_(a in F(C)) bb(E)_(theta tilde pi^*)[U^*(a, theta)]$ the decision-optimal action. Let $a_(upright("fit"))(q_(upright("raw")))$ denote the prompt-conforming action chosen to maximize immediate user-approval reward $R_(upright("app"))(a | q_(upright("raw")))$. We define *Sycophancy Regret* as:
+
+$ Delta_(upright("syc"))(q_(upright("raw"))) = bb(E)_(theta tilde pi^*)[U^*(a^*, theta) - U^*(a_(upright("fit"))(q_(upright("raw"))), theta)] gt.eq 0 $
+
+From a principal–agent and mechanism-design perspective, immediate approval reward $R_(upright("app"))$ and ex-post decision utility $U^*$ are not incentive-compatible whenever the user's prompt carries directional bias: accommodating the question frame raises $R_(upright("app"))$ while strictly inflating $Delta_(upright("syc"))$. Combining feasible-set projection $F(C)$, adversarial testing, and strictly proper scoring rules (under which misreporting beliefs to flatter the user cannot increase expected score) systematically suppresses $Delta_(upright("syc"))$.
+
 == 2.2 Open-Ended Research
 <open-ended-research>
 Open-ended research refers to research tasks whose objectives,
@@ -338,44 +344,23 @@ alternatives are being compared? What evidence would change the
 judgment? Without these constraints, the word "worth" has no stable
 meaning.
 
-== 2.3 Constraint Optimization
+== 2.3 Constraint Optimization and Bayesian Decision Formulation
 <constraint-optimization>
-This paper formalizes open-ended research as a constrained
-decision-optimization problem:
+To avoid mixing incompatible mathematical objects—random payoffs, unconditional risk terms, and ordinal scores—in a single linear sum, we formalize the action-layer problem using standard Bayesian and robust decision theory. Let $theta in Theta$ be the latent state space (partitioned into epistemic parameters $theta_(upright("ep"))$ reducible by desk evidence and irreducible aleatory/future states $theta_(upright("al"))$), and let $pi_t (theta) = P(theta | E_t)$ denote the posterior belief induced by round-$t$ evidence $E_t$ (generalized to a credible belief set $cal(P)(E_t) subset.eq Delta(Theta)$ when priors are weak or evidence is sparse).
 
-$ max_a U(a | E, H, C) - lambda R(a) - gamma I(a) $
+*Hard constraints must enter the feasible action domain directly rather than being traded off as soft penalty weights*. Let $cal(A)$ be the candidate action space (always including a benchmark alternative $a_0$ such as holding cash, allocating to the best substitute, waiting, or continuing research). Given hard constraints $C$ (compliance rules, position caps, hard budgets, responsibility boundaries), define the non-compensatory feasible set:
 
-where:
+$ F(C) = { a in cal(A) : h_k (a, C) = 1, quad forall k in K } $
 
-- $a$ is a candidate action, such as buy, wait, buy in tranches, avoid,
-  or continue researching;
-- $U(a | E, H, C)$ is the utility of the action under evidence
-  $E$, hypotheses $H$, and constraints $C$\;
-- $R\(a\)$ is risk, including drawdown, failure probability, opportunity
-  cost, and irreversible loss;
-- $I\(a\)$ is the uncertainty cost caused by insufficient information;
-- $lambda$ and $gamma$ are the user's penalty weights for risk and
-  uncertainty.
+Let $U(a, theta)$ denote the net payoff of action $a$ in state $theta$ relative to the benchmark alternative (incorporating opportunity cost endogenously), and let $L(a, theta) = max_(a' in F(C)) U(a', theta) - U(a, theta)$ be the ex-post regret (or loss). Depending on the decision-maker's risk and ambiguity attitude, three canonical criteria apply:
 
-$lambda$ and $gamma$ should not be understood as physical constants that
-can be precisely estimated. They are normalized preference coefficients
-that write the user's constraints into the decision problem. To make
-reports comparable, $U$, $R$, and $I$ should first be normalized onto
-the same scale, such as a 0-3 discrete level or a coarse 0-1 score,
-before weights are assigned. A practical default rule is:
-
-- If the task is low-risk, reversible, and cheap to test, set roughly
-  $lambda approx 1, gamma approx 1$, so benefit, risk, and information
-  insufficiency remain similarly weighted.
-- If the action involves large drawdown, irreversible loss, compliance
-  responsibility, or high opportunity cost, raise $lambda$, so risk
-  residuals enter the judgment first.
-- If missing evidence could change the action recommendation, raise
-  $gamma$, so continued research can override premature conclusion.
-- If the user has not specified horizon, position size, budget, or
-  responsibility boundary, the report should not pretend the weights are
-  known. It should provide conditional judgments under different weight
-  branches.
++ *Risk-neutral Bayesian criterion*: $a^* in arg max_(a in F(C)) bb(E)_(theta tilde pi_t)[U(a, theta)]$.
++ *Mean–CVaR tail-risk criterion* (capturing drawdown or tail-loss aversion):
+  $ a_(upright("CVaR"))^* in arg max_(a in F(C)) { bb(E)_(theta tilde pi_t)[U(a, theta)] - lambda upright("CVaR")_alpha (L(a, theta)) }, quad upright("CVaR")_alpha (L) = min_(zeta in bb(R)) { zeta + frac(1, 1 - alpha) bb(E)_(pi_t)[(L - zeta)_+] } $
+  where $alpha in (0, 1)$ (e.g., $0.95$) is the tail confidence level and $lambda gt.eq 0$ is calibrated from the user's maximum tolerable drawdown or loss budget rather than ad-hoc ordinal weighting.
++ *Distributionally robust / ambiguity-averse (Maximin Expected Utility) criterion* (capturing Knightian epistemic uncertainty when key information is missing):
+  $ a_(upright("rob"))^* in arg max_(a in F(C)) min_(pi in cal(P)(E_t)) bb(E)_(theta tilde pi)[U(a, theta)] $
+  Here information insufficiency is no longer double-counted via an arbitrary penalty term $I(a)$; it is represented endogenously by the width of the credible set $cal(P)(E_t)$ and the Expected Value of Perfect Information $upright("EVPI")(pi_t)$ defined below. When sparse evidence leaves $cal(P)(E_t)$ wide, high-exposure actions suffer low worst-case expected utility, allowing waiting, small-position testing, or continued research to prevail inside $F(C)$. When horizon, position size, or drawdown limits are unspecified, the report must output conditional optimal actions across explicit constraint branches rather than pretend $F(C)$ and $lambda$ are known.
 
 In the Nvidia case, the action variable is not "give a bullish or
 bearish view." The real action variables include:
@@ -459,21 +444,19 @@ Therefore, a research report must perform sensitivity analysis:
 - What evidence can move the judgment from "observe" to "buy"?
 - What evidence would invalidate the core logic?
 
-== 3.3 Bayesian Updating and Forecast Calibration
+== 3.3 Bayesian Updating, Correlated Provenance, and Forecast Calibration
 <bayesian-updating-and-forecast-calibration>
-Open-ended research should not make a one-shot final judgment. A better
-approach is to write the judgment as an updatable hypothesis system:
-which hypotheses the current evidence supports, what confidence level
-they carry, what is most worth observing next, and what evidence would
-move the probability upward or downward.
+Open-ended research should not make a one-shot final judgment. A better approach is to write the judgment as an updatable hypothesis system: which hypotheses current evidence supports, how wide the posterior credible interval remains, what is most worth observing next, and what diagnostic evidence moves belief upward or downward.
 
-This is consistent with Bayesian updating:
+Let $theta_c in {0, 1}$ denote the truth indicator of claim $c$. Naive application of $P(theta_c | E) prop P(E | theta_c) P(theta_c)$ fails in open-ended web research unless three structural issues are modeled explicitly:
 
-$ P(H | E) = frac(P(E | H) P(H), P(E)) $
-
-A research report does not need to assign precise probabilities to every
-judgment, but it should reason probabilistically: the conclusion is
-conditional, revisable, and dependent on evidence strength.
++ *Hierarchical source reliability and correlated-provenance de-duplication*: Source $j$'s observation quality depends on its sensitivity $1 - alpha_j = P(e_j = 1 | theta_c = 1)$ and false-positive rate $beta_j = P(e_j = 1 | theta_c = 0)$, giving single-report Bayes factor $Lambda_j = (1 - alpha_j) / beta_j$. On the open web, however, multiple articles often syndicate the same root disclosure with strongly correlated errors. Partitioning evidence into *provenance clusters* $g in cal(G)$, log-odds updating must aggregate across independent clusters rather than multiply article counts:
+  $ ln frac(P(theta_c = 1 | E), P(theta_c = 0 | E)) = ln frac(P(theta_c = 1), P(theta_c = 0)) + sum_(g in cal(G)) ln Lambda_g (E_g), quad Lambda_g (E_g) <= product_(j in g) Lambda_j $
+  Pure reposts within cluster $g$ count as one effective observation, preventing echo-chamber repetition from masquerading as independent triangulation.
++ *Prior sensitivity and imprecise probability (credible intervals)*: When priors are weak and primary data are sparse, an $epsilon$-contaminated prior class $cal(P)_epsilon = { (1 - epsilon) pi_0 + epsilon q : q in Delta(Theta) }$ produces a *posterior probability interval* $[underline(P)(theta_c | E), overline(P)(theta_c | E)]$ instead of a false point estimate. The width $overline(P) - underline(P)$ measures epistemic ignorance directly, separating three distinct states: *refuted fact* ($overline(P)$ low), *weak evidence / high ignorance* ($underline(P)$ low, $overline(P)$ high), and *action admissibility under $F(C)$*.
++ *Calibration via strictly proper scoring rules*: To deter overconfident LLM self-reporting, probabilistic claim confidences $p_c in [0, 1]$ evaluated against resolved outcomes $y_c in {0, 1}$ must be audited with strictly proper scoring rules such as the Brier Score and Expected Calibration Error (ECE):
+  $ upright("BS") = frac(1, M) sum_(c = 1)^M (p_c - y_c)^2, quad upright("ECE") = sum_(b = 1)^B frac(|I_b|, M) |overline(p)_b - overline(y)_b| $
+  Because strictly proper scores are uniquely optimized in expectation when $p_c$ equals the true posterior probability, inflating certainty to please the user is provably penalized under ex-post calibration audits.
 
 == 3.4 Decision Analysis
 <decision-analysis>
@@ -504,9 +487,11 @@ time.
 In numerical optimization, many algorithms start from an initial point
 $x_0$. When the objective function is non-convex, different initial
 points may lead to different local optima. Open-ended research is
-similar:
+similar: the initial research state is generated jointly from prompt wording, user stance, dominant narratives, and model priors:
 
-$ x_0 = upright("the user’s original wording") + upright("the user’s emotion") + upright("social narrative") + upright("model compliance tendency") $
+$ x_0 = Psi(q_(upright("raw")), e_(upright("user")), n_(upright("soc")), b_(upright("model"))) in cal(X) $
+
+where $Psi$ maps conversational inputs into the research state space $cal(X)$, $q_(upright("raw"))$ is the user's raw wording, $e_(upright("user"))$ is emotional or directional stance, $n_(upright("soc"))$ is the dominant social narrative, and $b_(upright("model"))$ is the model's compliance prior. Sycophancy occurs when the agent optimizes directly along the directional bias embedded in $x_0$ as if it were the objective function $J$, before applying constraint projection $Pi_C$.
 
 If the user asks:
 
@@ -577,14 +562,13 @@ conclusion. In an investment case, a simplified model can be used:
 
 $ P = upright("EPS")_(upright("fwd")) times upright("PE")_(upright("fwd")) $
 
-Then the stock-price change can be decomposed as:
+Under finite changes, the exact discrete decomposition and exact logarithmic decomposition of stock-price changes are:
 
-$ Delta P approx upright("PE")_(upright("fwd")) dot.op Delta upright("EPS")_(upright("fwd")) + upright("EPS")_(upright("fwd")) dot.op Delta upright("PE")_(upright("fwd")) $
+$ Delta P = upright("PE")_(upright("fwd")) dot.op Delta upright("EPS")_(upright("fwd")) + upright("EPS")_(upright("fwd")) dot.op Delta upright("PE")_(upright("fwd")) + Delta upright("EPS")_(upright("fwd")) dot.op Delta upright("PE")_(upright("fwd")), quad Delta ln P = Delta ln upright("EPS")_(upright("fwd")) + Delta ln upright("PE")_(upright("fwd")) $
 
-This expression reminds us that even if EPS is revised upward, the stock
-price may still fall if the PE multiple compresses by more. In
-open-ended research, sensitivity analysis does not necessarily require
-complex formulas, but it must identify the "conclusion levers":
+A first-order linear approximation keeps only the first two terms, but in high-volatility growth re-ratings—where forward EPS and valuation multiples can shift by 20%–40% at the same time—the second-order interaction term $Delta upright("EPS")_(upright("fwd")) dot.op Delta upright("PE")_(upright("fwd"))$ is precisely what drives "double expansion" or "double compression," while the logarithmic identity $Delta ln P$ remains exact and additive across any positive scale.
+
+More generally, when outcome $Y = f(theta_1, dots, theta_p)$ is nonlinear with cross-variable interactions, analysis should move from local partials to *global sensitivity and decision boundaries*: variance-based *Sobol indices* ($S_i = upright("Var")(bb(E)[Y | theta_i]) / upright("Var")(Y)$ and total-effect $S_(T i)$) identify dominant uncertainty drivers including interactions, while for discrete choices the decisive quantity is the *action-flipping decision boundary* $partial Theta_(a_1 arrow.l.r a_2) = { theta in Theta : U(a_1, theta) = U(a_2, theta) }$—the distance from baseline assumption $hat(theta)$ to the nearest flipping hypersurface defines the true margin of safety. Sensitivity analysis must identify these conclusion levers:
 
 - in product research, the most sensitive variables may be customer
   acquisition cost, retention, or paid conversion;
@@ -611,8 +595,14 @@ $ upright("EPS")_T^* = frac(P_T^*, upright("PE")_T^(upright("exit"))) $
 
 If the reverse calculation shows that the future must maintain very high
 growth and a high valuation multiple for a long time, then a "buy"
-recommendation requires stronger evidence. The same method applies to
-other research:
+recommendation requires stronger evidence.
+
+Note that the two-line equations above are a pedagogical simplification omitting dividends, buybacks, share dilution, discount-rate term structures, and terminal-value weight. Rigorous expectation reverse-engineering is an *ill-posed (underdetermined) inverse problem*: let $cal(G)(theta.alt)$ be a forward valuation operator (such as reverse DCF or residual-income pricing over free cash flow trajectories, buybacks/dilution, $upright("WACC")$, and terminal growth $g_infinity$). Because $dim(theta.alt) > 1$, point inversion from a single price $P_0$ is non-identifiable; introducing economic domain bounds $Theta_(upright("econ"))$ and model tolerance $delta$ yields an *implied feasible parameter set*:
+
+$ Theta_(upright("imp"))(P_0, delta) = { theta.alt in Theta_(upright("econ")) : |cal(G)(theta.alt) - P_0| <= delta } $
+
+Comparing $Theta_(upright("imp"))(P_0, delta)$ against historical industry base-rate distributions immediately reveals whether every feasible parameter combination lies in the extreme optimistic tail without guessing a single point forecast. The same method applies
+across domains:
 
 - Entering a market implies what customer acquisition cost and
   conversion rate?
@@ -621,16 +611,15 @@ other research:
 - Choosing an open-source project implies what level of continued
   community maintenance and security response?
 
-=== 3.5.6 Robust Optimization and Minimax
+=== 3.5.6 Robust Optimization and Minimax Regret
 <robust-optimization-and-minimax>
-Robust optimization does not pursue a single best outcome. It pursues an
-action that remains acceptable across multiple adverse scenarios. In
-open-ended research, the best recommendation is often not to maximize
-optimistic upside, but to choose a plan with lower regret, stronger
-updatability, and greater reversibility.
+Robust optimization does not maximize upside under a single optimistic forecast; it seeks an action that remains acceptable across parameter and distributional uncertainty. Given a scenario set $cal(S)$ and action–scenario loss matrix $L(a, s)$, the *Minimax Regret* criterion minimizes worst-case ex-post regret over feasible set $F(C)$:
 
-In the Nvidia case, a robust action may be neither "buy with the whole
-portfolio" nor "avoid entirely," but instead:
+$ a_(upright("reg"))^* in arg min_(a in F(C)) max_(s in cal(S)) [L(a, s) - min_(a' in F(C)) L(a', s)] $
+
+When a reference distribution $hat(pi)$ exists but distributional shift is a concern, one may alternatively optimize over box uncertainty sets or a Wasserstein ball $cal(P)_rho (hat(pi)) = { pi : W_1 (pi, hat(pi)) <= rho }$ via $max_(a in F(C)) min_(pi in cal(P)_rho (hat(pi))) bb(E)_pi [U(a, theta)]$, or apply the $upright("CVaR")_alpha$ tail risk bound from Section 2.3.
+
+In the Nvidia case, a minimax-regret robust action is rarely "all-in buy" or "outright short," but instead:
 
 - test with a small position;
 - wait for earnings or a valuation pullback;
@@ -657,8 +646,7 @@ Popular narratives in the Nvidia case include:
 - the certainty of long-term growth.
 
 These narratives may have a factual basis. But if a report develops only
-along these narratives, it overfits. Anti-narrative regularization
-requires the agent to actively introduce:
+along these narratives, it overfits. To make anti-narrative regularization mathematically verifiable rather than purely hortatory, two explicit constraints can be imposed on evidence and beliefs: first, a *provenance/perspective concentration cap* $max_(g in cal(G)) p_g <= beta$ (equivalently a Shannon entropy lower bound $H(p) = -sum_(g in cal(G)) p_g ln p_g gt.eq H_(upright("min"))$) preventing any single narrative cluster from monopolizing support; second, a *KL-divergence penalty* $tau_(upright("reg")) D_(upright("KL"))(pi || pi_(upright("base")))$ relative to historical base-rate priors $pi_(upright("base"))$, ensuring only high-likelihood-ratio primary evidence can pull posteriors into extreme tails. In the Nvidia case, anti-narrative regularization requires actively incorporating:
 
 - valuation constraints;
 - competitive substitution;
@@ -671,15 +659,17 @@ requires the agent to actively introduce:
 <bayesian-updating>
 Bayesian updating emphasizes that judgments change with new evidence.
 The conclusion of open-ended research should not be written as a
-permanent judgment, but as a conditional one.
+permanent judgment, but as a conditional one. Written in log-odds form, sequential updating makes diagnosticity explicit:
 
-$ P(H | E) prop P(H) times P(E | H) $
+$ ln frac(P(H | E_(upright("new")), E), P(not H | E_(upright("new")), E)) = ln frac(P(H | E), P(not H | E)) + ln Lambda(E_(upright("new")); H), quad Lambda(E_(upright("new")); H) = frac(P(E_(upright("new")) | H, E), P(E_(upright("new")) | not H, E)) $
+
+where $Lambda(E_(upright("new")); H)$ is the likelihood ratio (diagnostic strength) of the new evidence with respect to hypothesis $H$. In practice, an agent should not invent fake decimal probabilities, but can operationalize log-odds updating with a *five-level ordinal belief scale* (`Very Low / Low / Medium / High / Very High`) and *bounded step sizes*: non-diagnostic background material ($Lambda approx 1$, regardless of length) moves belief by $0$ levels; weak, moderate, and strong direct evidence move belief by at most $0"–"1$, $plus.minus 1$, and $plus.minus 2$ ordinal levels per round, recording `prior level -> diagnostic strength -> posterior level`. This prevents both anchoring (ignoring counterevidence) and narrative overreaction (leaping from Low to Very High on a single headline).
 
 In a report, this can be translated into three kinds of content:
 
 + Current judgment: based on existing evidence, which explanation is
-  strongest?
-+ Update rules: what new evidence would raise or lower confidence?
+  strongest and at what ordinal belief level?
++ Update rules: what high-likelihood-ratio evidence would move confidence upward or downward?
 + Stopping conditions: when can a final report be formed, and when must
   research continue?
 
@@ -706,7 +696,7 @@ decision-level evidence is still missing, enter the next research round.
 
 Decision trees significantly reduce sycophancy risk because they force
 the agent to write the conclusion as a testable, updatable, executable
-conditional system.
+conditional system. Formally, this output is a directed acyclic *influence diagram / decision tree* $(cal(V)_D, cal(V)_C, cal(V)_U, cal(E))$, where decision nodes $u in cal(V)_D$ select feasible actions $a in F_u$, chance nodes $u in cal(V)_C$ branch over states or observations with conditional probabilities $p(s | u)$, and utility nodes $u in cal(V)_U$ assign terminal payoffs. Solving the tree by *backward induction*—$V(u) = max_(a in F_u) V(upright("child")(u, a))$ for $u in cal(V)_D$ and $V(u) = sum_s p(s | u) V(upright("child")(u, s))$ for $u in cal(V)_C$—both yields the optimal contingent policy and recovers the value gain of inserting a research observation node $d$ prior to decision $u$ directly as the Expected Value of Sample Information $upright("EVSI")(d)$.
 
 == 3.6 Mapping of Methods
 <mapping-of-methods>
@@ -772,131 +762,78 @@ adoption boundaries. The core remains the same: first reconstruct the
 objective function, then perform multi-path search, counterfactual
 stress testing, and conditional action output.
 
-== 3.7 Residual-Driven Evidence Iteration: A Generalized Descent Theory for Open-Ended Research
+== 3.7 Residual-Guided State Transition and Optimal Stopping Framework
 <residual-driven-evidence-iteration-a-generalized-descent-theory-for-open-ended-research>
-The preceding discussion is enough to show that open-ended research is
-not the minimization of a differentiable loss function. It is the
-continuous compression of decision residuals in a discrete state space
-formed by questions, constraints, evidence, hypotheses, and actions. In
-this paper, a residual means an uncompressed decision gap in the current
-report, such as unclear objectives, missing constraints, insufficient
-evidence, weak opposition, unclear sensitive variables, or
-non-executable action boundaries. Residual metrics refer to the
-discrete scoring and weighted aggregation of these gaps. This section
-gives only the formal language: state, residuals, operators, descent
-direction, and stopping conditions. How to execute one iteration is
-developed in Chapter 5. To write this iteration in a more unified
-theory, the research state at round $t$ can be denoted as:
+The preceding discussion shows that open-ended research is not gradient descent on a differentiable loss over Euclidean space; it is sequential state transition and optimal stopping over a composite discrete-semantic state space carrying questions, constraints, evidence, and beliefs. Avoiding overclaimed continuous convergence metaphors, this section defines the state space, anchors ordinal residuals to partial EVPI, specifies operator types and algebraic properties (with concrete non-commutativity counterexamples), and derives the stopping rule from EVPI/EVSI net value and finite-horizon Belief-State MDPs (POMDPs). Denote the round-$t$ research state by:
 
-$ x_t = (Q_t, C_t, F_t, E_t, H_t, A_t, J_t) $
+$ x_t = (Q_t, C_t, F_t, E_t, pi_t, A_t, J_t) in cal(X) = cal(Q) times cal(C) times cal(F) times cal(E) times Delta(Theta) times 2^cal(A) times cal(J) $
 
-where $Q_t$ is the question statement, $C_t$ is the constraint set,
-$F_t$ is the research framework, $E_t$ is the evidence set, $H_t$ is the
-set of candidate hypotheses, $A_t$ is the set of candidate actions, and
-$J_t$ is the current judgment. This state is not an ordinary real-valued
-vector. It is a composite object carrying semantics, evidence, and
-decisions.
+where $Q_t$ is the reconstructed question, $C_t$ the hard/soft constraint set, $F_t$ the research framework, $E_t$ the provenance-tagged evidence registry, $pi_t$ (or credible set $cal(P)_t$) the posterior belief over $Theta$, $A_t = F(C_t)$ the feasible action set, and $J_t$ the current conditional judgment.
 
-=== 3.7.1 Residual Vector
+=== 3.7.1 Decision-Theoretic Anchoring and Ordinal Status of the Residual Vector
 <residual-vector>
-Research quality can be written as a residual vector:
+For each dimension $i in {q, c, e, h, a, s, j}$, its ideal cardinal decision gap is anchored to the normalized *Expected Value of Partial Perfect Information ($upright("EVPPI")_i$)* (or the expected utility loss from leaving dimension $i$ unresolved):
 
-$ r(x_t) = (r_q, r_c, r_e, r_h, r_a, r_s, r_j) $
+$ tilde(r)_i (x_t) = frac(upright("EVPPI")_i (pi_t), U_(upright("max")) - U_(upright("min"))) in [0, 1], quad upright("EVPPI")_i (pi_t) = bb(E)_(theta_i)[max_(a in F(C_t)) bb(E)_(theta_(-i) | theta_i)[U(a, theta)]] - max_(a in F(C_t)) bb(E)_theta [U(a, theta)] $
 
-where:
+Because exact $upright("EVPPI")_i$ integrals are unobservable in open-ended text synthesis, operational execution quantizes these gaps into a four-level *ordinal diagnostic vector*:
 
-- $r_q$: question residual, whether the original question has been
-  wrongly accepted;
-- $r_c$: constraint residual, whether time horizon, budget, risk,
-  position size, and responsibility boundaries are missing;
-- $r_e$: evidence residual, whether key claims lack direct evidence;
-- $r_h$: hypothesis residual, whether core hypotheses remain fragile;
-- $r_a$: adversarial residual, whether the strongest opposing argument
-  has been handled;
-- $r_s$: sensitivity residual, whether the variables that would change
-  the conclusion remain unclear;
-- $r_j$: action residual, whether the reader still does not know what to
-  do.
+$ r(x_t) = (r_q, r_c, r_e, r_h, r_a, r_s, r_j) in {0, 1, 2, 3}^7 $
 
-Let $w_i gt.eq 0$ be the weight of each residual component under a given
-task. The total residual can be written as:
+representing:
 
-$ Phi(x_t) = sum_i w_i r_i(x_t) $
+- $r_q$: question residual, whether the surface prompt has not yet been reconstructed into the true decision objective;
+- $r_c$: constraint residual, whether horizon, budget, risk, position size, and responsibility boundaries have not entered $F(C)$;
+- $r_e$: evidence residual, whether core factual claims lack reliable, independently sourced primary evidence;
+- $r_h$: hypothesis residual, whether—*conditional on currently observed facts*—structural or extrapolation assumptions remain fragile (orthogonal to $r_e$: $r_e$ measures missing observational data, $r_h$ measures structural extrapolation fragility);
+- $r_a$: adversarial residual, whether external counter-mechanisms, competitive responses, or substitutes remain untested;
+- $r_s$: sensitivity residual, whether—*within the primary model*—parametric decision boundaries $partial Theta$ and flip thresholds remain unclear (orthogonal to $r_a$: $r_a$ measures external adversarial mechanisms, $r_s$ measures internal parametric flip thresholds);
+- $r_j$: action residual, whether contingent decision trees, triggers, and review rules remain non-executable.
 
-Its meaning is simple: research is not a contest of length, but a
-contest of how many key residuals remain uncompressed. The weights are
-not meant to make scoring look precise. They let task-specific risk
-differences enter the judgment. For example, high-risk tasks place more
-weight on evidence, constraints, and responsibility boundaries, while
-low-risk creative tasks may tolerate higher uncertainty.
+*Strict scale declaration*: $r_i in {0, 1, 2, 3}$ is an *ordinal* scale, not an equal-interval cardinal physical quantity. When a weighted sum $Phi(x_t) = sum_i w_i r_i (x_t)$ ($w_i gt.eq 0$) is computed, it serves *strictly as an auxiliary diagnostic index and weight-sensitivity summary*, never as a compensatory utility allowing strong formatting to offset fatal evidence gaps; formal gating follows non-compensatory lexicographic priority (Section 6.3). Each dimension is further split into *desk-reducible (epistemic) residual* $r_i^(upright("desk"))(x_t)$ and *external/aleatory residual* $r_i^(upright("ext"))(x_t)$, with $r_i (x_t) = max(r_i^(upright("desk"))(x_t), r_i^(upright("ext"))(x_t))$.
 
-=== 3.7.2 Non-Commutative Operators and Process Order
+=== 3.7.2 Typed State-Transition Operators, Properties, and Non-Commutativity Counterexamples
 <non-commutative-operators-and-process-order>
-From an algebraic point of view, question projection, evidence
-observation, multi-path expansion, adversarial testing, synthesis
-updating, and direction selection can be viewed as operators acting on
-the state space $cal(X)$. Under composition, they form a non-commutative
-semigroup: order is not an implementation detail, but a theoretical
-property. Research-then-redteam and redteam-then-research do not produce
-the same state.
+Define six self-maps $Pi_C, M_E, G, A, S, V : cal(X) arrow.r cal(X)$, giving the single-round state transition:
 
-One round can be written as:
+$ x_(t + 1) = (V compose S compose A compose G compose M_E compose Pi_C)(x_t) $
 
-$ x_(t + 1) = V compose S compose A compose G compose M_E compose Pi_C(x_t) $
+where $Pi_C$ updates $(Q, C, A = F(C))$, $M_E$ collects evidence and updates $(E, pi)$, $G$ expands multi-start hypotheses and action branches, $A$ injects counterevidence and substitute stress tests, $S$ computes contingent judgment $J$ via backward induction, and $V$ evaluates stopping or selects the next inquiry move. Three verifiable properties govern this transition system:
 
-where:
++ *Projection idempotence*: When external constraints $C$ are unchanged, $Pi_C (Pi_C (x)) = Pi_C (x)$; repeated projection neither drifts the objective nor shrinks $F(C)$ spuriously.
++ *Pre-posterior EVPI monotonicity vs. sample-path non-monotonicity*: Under exact Bayesian updating, observing $y tilde d$ never increases expected remaining uncertainty: $bb(E)_y [upright("EVPI")(pi_t (dot | y))] <= upright("EVPI")(pi_t)$. Along a single realized path $y$, however, uncovering decisive counterevidence or a hidden compliance veto can legitimately refute an overconfident prior, yielding $upright("EVPI")(pi_t (dot | y)) > upright("EVPI")(pi_t)$ or higher ordinal estimates $hat(r)_i (x_(t + 1)) > hat(r)_i (x_t)$.
++ *Non-commutativity (with explicit counterexamples)*: Under composition, these operators form a non-commutative transformation semigroup on $cal(X)$. *Counterexample 1 ($Pi_C compose M_E eq.not M_E compose Pi_C$)*: Suppose an institutional mandate $C$ forbids non-dividend or restricted-jurisdiction equities. Applying $Pi_C$ first prunes the infeasible buy action from $F(C)$ immediately, directing $M_E$ toward feasible substitutes; applying $M_E$ first spends the search budget gathering bullish product data for an action outside $F(C)$, leaving zero usable evidence after $Pi_C$. *Counterexample 2 ($A compose M_E eq.not M_E compose A$)*: Running $A$ on $E_0 = diameter$ produces only generic prior disclaimers while leaving newly fetched evidence $E_1$ unchallenged; running $A$ after $M_E$ directly attacks the specific source reliability and data definitions in $E_1$, yielding $(A compose M_E)(x_0) eq.not (M_E compose A)(x_0)$. Hence forming a conclusion first and backfilling evidence/red-team sections later is an after-action audit trace, not an equivalent state transition.
 
-- $Pi_C$ is the projection operator that projects the question back into
-  real constraints;
-- $M_E$ is the observation operator that collects and updates evidence;
-- $G$ is the multi-start operator that expands candidate paths again;
-- $A$ is the adversarial operator that attacks the strongest current
-  argument;
-- $S$ is the synthesis-update operator that compresses the evidence and
-  opposition back into judgment;
-- $V$ is the direction-selection operator that decides which residual
-  direction to iterate along next.
-
-This also explains why open-ended research cannot form a conclusion
-first and then retrospectively add a framework, evidence, and opposing
-argument. That is not iteration. It is only an after-the-fact audit.
-
-=== 3.7.3 Generalized Descent Direction
+=== 3.7.3 EVPI, EVSI, and Finite-Horizon Belief-State MDPs (POMDPs)
 <generalized-descent-direction>
-If traditional gradient descent moves along $- nabla L\(x\)$ in a
-continuous space, the descent direction in this paper is more like "the
-next step that reduces the residual most per unit cost." Formally:
+Under posterior belief $pi_t$, define the *Expected Value of Perfect Information (EVPI)* and, for any desk-research move $d in cal(D)_(upright("desk"))$, the *Expected Value of Sample Information (EVSI)*:
 
-$ d_t = arg max_(d in cal(D)) frac(bb(E)[Phi(x_t) - Phi(T_d(x_t))], upright("Cost")(d)) $
+$ upright("EVPI")(pi_t) = bb(E)_(theta tilde pi_t)[max_(a in F(C_t)) U(a, theta)] - max_(a in F(C_t)) bb(E)_(theta tilde pi_t)[U(a, theta)] gt.eq 0 $
 
-where $T_d$ denotes a candidate research action and $cal(D)$ is the set
-of all available actions. This definition does not claim that we can
-compute an exact gradient. It says that the next round should prioritize
-the evidence direction most likely to reduce judgment residuals.
+$ upright("EVSI")(d; pi_t) = bb(E)_(y tilde p(y | d, pi_t))[max_(a in F(C_t)) bb(E)_(theta tilde pi_t (dot | y))[U(a, theta)]] - max_(a in F(C_t)) bb(E)_(theta tilde pi_t)[U(a, theta)] in [0, upright("EVPI")(pi_t)] $
 
-Thus, residual-driven evidence iteration is closer to a combination of
-generalized coordinate descent, projected search, and trust-region
-updating in a discrete state space than to traditional gradient descent.
-It borrows the intuition of descent methods without depending on a
-differentiable loss function.
+Let $c(d)$ denote direct search/compute cost and $delta t(d)$ denote delay/opportunity cost over duration $t(d)$. The *Net Value* of research action $d$ is:
 
-=== 3.7.4 Stopping Conditions and Value of Information
+$ upright("NV")(d; pi_t) = upright("EVSI")(d; pi_t) - c(d) - delta t(d) $
+
+Immediately, if no plausible realization $y tilde d$ can flip the optimal action $a^*$ across posterior branches, then $upright("EVSI")(d; pi_t) equiv 0$ and $upright("NV")(d; pi_t) < 0$.
+
+When research moves exhibit multi-step dependencies, diminishing returns, and a finite horizon $T_(upright("max"))$, sequential inquiry is formally a *finite-horizon Belief-State MDP (POMDP optimal stopping problem)* with Bellman value:
+
+$ W_t (pi_t) = max { max_(a in F(C_t)) bb(E)_(pi_t)[U(a, theta)], max_(d in cal(D)_(upright("desk"))) (bb(E)_(y tilde p(dot | d, pi_t))[W_(t + 1)(pi_t (dot | y))] - c(d) - delta t(d)) }, quad t < T_(upright("max")) $
+
+with terminal boundary $W_(T_(upright("max")))(pi_(T_(upright("max")))) = max_(a in F(C_(T_(upright("max"))))) bb(E)_(pi_(T_(upright("max"))))[U(a, theta)]$. One-step greedy selection $d_t in arg max_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi_t)$ (or heuristic ordinal prioritization by action-flipping desk residuals per unit cost when exact utilities are unmodeled) is explicitly a *myopic heuristic approximation* to the multi-step policy—near-optimal under adaptive submodularity, whereas complementary moves that only flip decisions jointly must be evaluated as bundled composite actions $d = (d_1, d_2)$.
+
+=== 3.7.4 Optimal Stopping Criterion and Three-Exit Partition
 <stopping-conditions-and-value-of-information>
-Open-ended research should not iterate forever. The stopping condition
-is not "a lot has been written," but:
+From the POMDP formulation, *the primary mathematical stopping criterion is $sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi_t) <= 0$ with all hard constraints satisfied*, whereas ordinal thresholds $max_i r_i <= tau$ (and diagnostic index $Phi <= epsilon$) act as *auditable ordinal proxies for small $upright("EVPI")(pi_t)$* rather than an independent physical law. Separating reducible epistemic residuals ($r^(upright("desk"))$) from irreducible external/aleatory residuals ($r^(upright("ext"))$) yields three mutually exclusive exits:
 
-$ Phi(x_t) <= epsilon quad upright("and") quad upright("VOI")(d_t) < upright("Cost")(d_t) $
-
-where $upright("VOI")(d_t)$ is the expected value of information of
-the next research action $d_t$: the likely benefit of changing the
-action recommendation, reducing major uncertainty, or correcting a wrong
-judgment. In other words, when remaining residuals are below the
-threshold and the expected information value of the next round is lower
-than the cost of continuing research, the process should stop and move
-into the final report. The quality gate is therefore only a coarse
-observation of residuals, not the objective function itself. If the
-quality score becomes the target, the model is more likely to optimize
-toward attractive audit tables rather than better judgment.
++ *Standard Convergence ($cal(A)_(upright("std"))$, `Final`)*:
+  $ forall k in K, h_k (x_t) = 1, quad sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi_t) <= 0, quad max_i r_i (x_t) <= tau quad ("proxy for small EVPI") $
++ *Bounded Termination and External Channel Handoff ($cal(A)_(upright("cond"))$, Conditional `Final` or `Kill`)*:
+  Hard constraints hold ($h_k (x_t) = 1$), question framing is reconstructed ($r_q (x_t) <= 1$), no severe level-$3$ defect exists ($max_i r_i (x_t) < 3$), and desk net value is exhausted ($sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi_t) <= 0, max_i r_i^(upright("desk"))(x_t) <= 1$), while high-$upright("EVPPI")$ aleatory/future or non-desk unknowns $r_i^(upright("ext"))(x_t) = 2$ remain (or a verified kill criterion triggers `Kill`). Desk iteration terminates and routes remaining unknowns into the influence diagram / decision tree as *chance nodes, waiting options, or paid external information channels* (interviews, experiments, legal counsel), under a hard output gate forbidding unconditional single-action recommendations ($h_(upright("tree"))(x_t) = 1$).
++ *Continue Desk Inquiry (`Keep / Narrow / Pivot`)*:
+  Within horizon $t < T_(upright("max"))$, there exists $d in cal(D)_(upright("desk"))$ with $upright("NV")(d; pi_t) > 0$ (operationally, an action-flipping desk-reducible gap $r_i^(upright("desk"))(x_t) gt.eq 2$ or desk-fixable level-$3$ defect).
 
 === 3.7.5 Correspondence with the Research Process
 <correspondence-with-the-research-process>
@@ -942,10 +879,9 @@ The implied objective function can easily become:
 
 $ max S_(upright("buy")) $
 
-This induces the agent to search for reasons to "buy" or "not buy." A
-better objective function is:
+This induces the agent to search for reasons to "buy" or "not buy." Using the Bayesian–robust decision formulation from Section 2.3, the reconstructed objective maximizes tail-risk- and ambiguity-adjusted expected net payoff over the hard-constrained feasible set $F(C)$:
 
-$ max bb(E)[R] - lambda cal(R) - gamma cal(U) - eta cal(O) $
+$ max_(a in F(C)) min_(pi in cal(P)(E_t)) { bb(E)_(theta tilde pi)[U(a, theta)] - lambda upright("CVaR")_alpha (L(a, theta)) } $
 
 The question is therefore reconstructed as:
 
@@ -1374,7 +1310,7 @@ and should include update rules.
   )
 
 This step turns the report from a "conclusion document" into an
-updatable judgment system.
+updatable judgment system. Execution should follow the ordinal log-odds discipline in Section 3.5.8: label each core hypothesis on the five-level scale (`Very Low / Low / Medium / High / Very High`), move belief by bounded steps only when direct evidence carries diagnostic likelihood ratio $Lambda eq.not 1$, and never stack confidence from repeated non-diagnostic narratives.
 
 Example prompt:
 
@@ -1642,31 +1578,13 @@ boundary, it is only background information.
 
 == 5.5 Stopping Rules
 <stopping-rules>
-Iteration should stop only when two conditions are met.
+Matching the three-exit partition in Section 3.7.4, stopping desk research is not governed by a fixed round count or polished prose, but by either *standard convergence* or *bounded termination (external handoff)*:
 
-First, the main residuals have been compressed to an acceptable level:
-the objective function is clear, constraints are explicit, key claims
-have evidence, the strongest opposition has been handled, and sensitive
-variables and action boundaries are clear.
+First, *all desk-reducible key residuals have been compressed to an acceptable level* ($max_i r_i^(upright("desk")) <= 1$): the objective function is clear, constraints are explicit, desk-verifiable claims have direct primary evidence, the strongest opposition has been handled, sensitive variables and action boundaries are clear, and no residual sits at severe level $3$.
 
-Second, the marginal information value of further desk research is
-insufficient to change the action recommendation. In other words, even
-if one more round is conducted, the most likely new information would
-only add details rather than change actions such as buy, wait, avoid, or
-continue validation.
+Second, *the net value of further desk research is non-positive* ($sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi_t) = sup_(d in cal(D)_(upright("desk"))) [upright("EVSI")(d; pi_t) - c(d) - delta t(d)] <= 0$): another desk pass would mainly add background detail rather than flip optimal actions such as buy, wait, tranche, or avoid.
 
-Therefore, stopping is not caused by reaching a fixed number of rounds,
-nor by having written an attractive conclusion. It is caused by:
-
-- the current conclusion already being sufficiently conditional;
-- key counterfactuals having been handled;
-- remaining unknowns being correctly classified as future facts,
-  external validation, or low-value details;
-- the expected information value of continued research being lower than
-  the cost.
-
-If these conditions are not met, the final report should not be
-generated prematurely.
+When total residuals also satisfy $Phi(x_t) <= epsilon$ and $max_i r_i(x_t) <= tau$, the report enters the standard acceptable set $cal(A)_(upright("std"))$. When desk VOI is exhausted (or stagnation is reached) while external/future unknowns such as upcoming earnings, live user interviews, or legal review remain at $r_i^(upright("ext"))(x_t) = 2$, the report enters the conditional acceptable set $cal(A)_(upright("cond"))$: desk iteration stops, unconditional single-path recommendations are forbidden, and the deliverable concludes with a conditional decision tree plus an external-validation handoff checklist. Otherwise, whenever high-VOI desk gaps remain, the final report must not be generated prematurely.
 
 == 5.6 Iteration Prompt Template
 <iteration-prompt-template>
@@ -1783,39 +1701,33 @@ The high-residual manifestations of each component are:
   )
 
 This definition turns "report quality" from a subjective impression into
-a set of checkable discrete gaps.
+a set of checkable ordinal gaps. To prevent double-counting and rater drift on an ordinal scale, two measurement protocols are required:
 
-== 6.3 Residual Aggregation Function and Hard Constraints
++ *Orthogonal mutual-exclusivity boundaries*: Separate *unobserved factual data* ($r_e$) strictly from *structural extrapolation fragility given observed facts* ($r_h$), and separate *untested external adversarial mechanisms or substitutes* ($r_a$) strictly from *internal parametric decision-boundary ambiguity* ($r_s$), so one flaw is not penalized twice across correlated components.
++ *Inter-rater reliability protocol*: Because $r_i in {0, 1, 2, 3}$ is ordinal, high-stakes or benchmark evaluations should run repeated independent assessments (blind prompts, cross-model critics, or human raters), report per-dimension *median and interquartile range (IQR)* rather than point means, and verify ordinal agreement via *Krippendorff's $alpha$* (or intraclass correlation ICC). Any dimension with $upright("IQR") gt.eq 2$ represents an unresolved epistemic gap in its own right and blocks finalization.
+
+== 6.3 Lexicographic Gate Priority, Non-Compensatory Aggregation, and Hard Constraints
 <residual-aggregation-function-and-hard-constraints>
-The total residual can be written as:
+Because $r_i (x)$ is ordinal, treating $Phi(x) = sum_i w_i r_i (x)$ as a sole pass criterion implicitly assumes equal intervals and full compensability (letting clean formatting offset missing primary evidence). Formal evaluation instead enforces a *non-compensatory lexicographic gate order*:
 
-$ Phi(x) = sum_i w_i r_i(x) $
+$ (1) forall k in K, h_k (x) = 1 quad succ_(upright("lex")) quad (2) max_i r_i (x) <= tau quad succ_(upright("lex")) quad (3) sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi) <= 0 quad succ_(upright("lex")) quad (4) S_(upright("rubric"))(x) gt.eq s_(upright("mode")) $
 
-where $w_i$ is a weight. Different tasks can use different weights. In
-high-risk domains such as investment, medicine, and law, constraint
-residual, evidence residual, and adversarial residual should receive
-higher weight. In product opportunities and technology selection,
-residuals related to user demand, alternatives, execution cost, and
-reversibility may matter more. These weighted items are soft residuals:
-they allow trade-offs, but they cannot cover up critical gaps.
+ordered strictly from highest to lowest priority:
 
-Hard constraints must also be defined. A hard constraint is not a
-"deduction point." It is a pass condition that cannot be compensated for
-by other strengths. For example, unclear responsibility boundaries,
-complete absence of key evidence, non-executable recommendations, or
-writing assumptions as facts may directly block finalization. An
-acceptable state can be written as:
++ *Tier 1 (Hard-constraint feasibility)*: Any violated hard constraint ($h_k (x) = 0$, such as stating assumptions as facts, breaching responsibility/compliance boundaries, or fabricated citations) vetoes delivery unconditionally.
++ *Tier 2 (Chebyshev / max-residual cap)*: Bounds the worst bottleneck $max_i r_i (x) <= tau$ ($tau = 1$ for standard convergence; $max_i r_i^(upright("desk"))(x) <= 1, r_q (x) <= 1, max_i r_i (x) <= 2$ with $h_(upright("tree"))(x) = 1$ for conditional handoff). The weighted index $Phi(x) = sum_i w_i r_i (x)$ is retained only as an auxiliary diagnostic summary checked under weight-perturbation sets $cal(W)$ ($max_(w in cal(W)) Phi_w (x)$).
++ *Tier 3 (Optimal stopping net-value gate)*: No remaining desk-research move has positive net value ($sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi) <= 0$).
++ *Tier 4 (Calibratable rubric proxy threshold)*: Only after Tiers 1–3 pass does the 100-point rubric score $S_(upright("rubric"))(x) gt.eq s_(upright("mode"))$ (e.g., 80 / 90 / 95 across `quick` / `standard` / `deep`) gate narrative completeness. Thresholds 80/90/95 are configurable proxy parameters calibrated via ROC or cost–loss trade-offs on historical decision benchmarks rather than a priori constants.
 
-$ cal(A) = { x : Phi(x) <= epsilon, max_i r_i(x) <= tau, h_k(x) = 1 " for all " k in K } $
+Accordingly, the standard acceptable set $cal(A)_(upright("std"))$ and conditional acceptable set $cal(A)_(upright("cond"))$ are:
 
-where $cal(A)$ is the acceptable-state set and $h_k\(x\)$ indicates
-whether the $k$-th hard constraint is satisfied. The second and third
-conditions are both important. Even if the total score looks good, a
-report cannot pass if a key dimension has an excessively high residual
-or if a hard constraint is not satisfied. For example, a report may
-contain abundant evidence and polished writing, but if it does not
-address what expectations the current price implies, it may still fail
-as an investment decision report.
+$ cal(A)_(upright("std")) = { x : forall k, h_k (x) = 1, max_i r_i (x) <= 1, sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi) <= 0, S_(upright("rubric"))(x) gt.eq s_(upright("mode")) } $
+
+$ cal(A)_(upright("cond")) = { x : forall k, h_k (x) = 1, h_(upright("tree"))(x) = 1, r_q (x) <= 1, max_i r_i^(upright("desk"))(x) <= 1, max_i r_i (x) <= 2, sup_(d in cal(D)_(upright("desk"))) upright("NV")(d; pi) <= 0, S_(upright("rubric"))(x) gt.eq s_(upright("mode")) } $
+
+with $cal(A) = cal(A)_(upright("std")) union cal(A)_(upright("cond"))$.
+
+Moreover, when the same model generates conclusions and scores residuals, observed residuals $hat(r)_i (x) = r_i (x) - delta_(upright("self"), i)(x)$ carry downward self-evaluation bias $delta_(upright("self"), i) gt.eq 0$. Implementations must *compute gate state deterministically and anchor $hat(r)(x)$ to auditable invariants*: scripts—not model prose—must evaluate $max_i r_i$, weight sensitivity, net-value signs, and hard-constraint parity; $r_e$ cannot be scored $0$ without independently sourced `supported` claims; and any $hat(r)_i gt.eq 2$ automatically caps corresponding $S_(upright("rubric"))$ subscores to block Goodhart inflation.
 
 == 6.4 Evaluation Dimensions
 <evaluation-dimensions>
@@ -1863,11 +1775,14 @@ comprehensive, but because it can answer:
 If these questions cannot be answered clearly, the report should proceed
 to the next research round rather than write a final conclusion early.
 
-In residual language: if any $r_i\(x\)$ remains at a decision-level gap,
-the report should continue iterating along that residual direction. Only
-when all major residuals are below the threshold and continued research
-has insufficient information value to change the action recommendation
-should the report enter the acceptable set $cal(A)$.
+In residual and information-value terms: enforce the lexicographic chain `hard constraints > max residual > optimal-stopping net value > rubric score`, admitting the report into $cal(A)$ only when every tier passes in order.
+
+To make the framework *empirically falsifiable* rather than unfalsifiable process rhetoric, offline evaluation on historical-cutoff benchmarks should track four quantitative and ablation metrics:
+
++ *Ex-post decision regret*: realized loss difference between framework-recommended actions and single-pass baseline answers after historical outcomes resolve;
++ *Framing-polarity flip rate*: action-set divergence and sycophancy regret $Delta_(upright("syc"))$ when identical fact packets are paired with bullish ($q^+$) versus bearish ($q^-$) prompt phrasings;
++ *Calibration error (Brier Score & ECE)*: alignment between reported claim probabilities and empirical resolution frequencies;
++ *Operator ablations*: removing constraint projection $Pi_C$, provenance de-duplication, adversarial operator $A$, or the $upright("NV")(d)$ stopping gate one at a time—any component whose removal fails to reduce polarity-flip rates, calibration error, or ex-post regret should be simplified or rejected.
 
 = 7. Limitations
 <limitations>
@@ -1881,12 +1796,7 @@ Second, it depends on evidence quality. If sources are stale, data
 definitions are wrong, or key data is missing, even a good framework may
 produce misleading judgments.
 
-Third, residual measurement itself still requires judgment. The discrete
-level of $r_i\(x\)$ is not a number given automatically by nature. It is
-an assessment made by the researcher according to task risk, evidence
-standards, and action consequences. It is more checkable than pure
-subjective impression, but it should not pretend to be a fully objective
-physical quantity.
+Third, residual measurement itself still requires judgment, and same-model self-scoring carries bias. The discrete level of $r_i\(x\)$ is not a physical constant given by nature, and when the same agent writes the report and scores its residuals, downward self-sycophancy ($hat(r)_i < r_i$) becomes likely. Practical systems must counter this with externally verifiable evidence registries, cross-gate consistency checks (coupling residuals, VOI, continue/stop decisions, and rubric score caps), or independent critic models.
 
 Fourth, weight selection may introduce new bias. The setting of $w_i$
 differs across tasks. If the researcher overweights dimensions that are
@@ -2207,3 +2117,8 @@ less regret in an uncertain world.
   University Press, 2004.
 + Powell, W. B. #emph[Approximate Dynamic Programming: Solving the
   Curses of Dimensionality]. Wiley, 2011.
++ Gilboa, I., and Schmeidler, D. "Maxmin expected utility with non-unique prior." #emph[Journal of Mathematical Economics], 18(2), 141–153, 1989.
++ Rockafellar, R. T., and Uryasev, S. "Optimization of conditional value-at-risk." #emph[Journal of Risk], 2, 21–42, 2000.
++ Gneiting, T., and Raftery, A. E. "Strictly proper scoring rules, prediction, and estimation." #emph[Journal of the American Statistical Association], 102(477), 359–378, 2007.
++ Saltelli, A. et al.~#emph[Global Sensitivity Analysis: The Primer]. Wiley, 2008.
++ Krippendorff, K. #emph[Content Analysis: An Introduction to Its Methodology] (4th ed.). SAGE, 2018.

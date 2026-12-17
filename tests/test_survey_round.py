@@ -3261,6 +3261,508 @@ Sources were checked during this round and remain directional.
             },
         )
 
+    def test_init_rejects_invalid_or_traversal_date(self) -> None:
+        workspace = self.root / "workspace"
+        escaped = self.root / "escaped-topic"
+        result = run_cli("init", "topic", "--root", str(workspace), "--date", "../../escaped")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid --date value", result.stderr)
+        self.assertFalse(escaped.exists())
+
+    def test_init_preserves_existing_metadata_on_reinit(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_survey_dir(language="zh", mode="deep", topic="Preserve Meta")
+        before = module.read_metadata(survey_dir)
+        result = run_cli(
+            "init",
+            "Preserve Meta",
+            "--root",
+            str(self.root),
+            "--date",
+            "2026-06-13",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = module.read_metadata(survey_dir)
+        self.assertEqual(after, before)
+
+    def test_untouched_quick_round_and_index_templates_have_no_substance(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_survey_dir(mode="quick", topic="Empty Quick Check")
+        quick_path = survey_dir / "01-round.md"
+        index_path = survey_dir / "index.md"
+        self.assertFalse(module.file_has_substance(quick_path, "en"))
+        self.assertFalse(module.file_has_substance(index_path, "en"))
+
+        quick_errors: list[str] = []
+        module.check_required_file(quick_errors, quick_path, list(module.labels("en")["quick_round_headings"]), "en")
+        self.assertIn("01-round.md: appears to be only an empty template", quick_errors)
+        self.assertIn("01-round.md: section '## Evidence Plan' appears to be empty", quick_errors)
+        self.assertIn("01-round.md: section '## Synthesis' appears to be empty", quick_errors)
+
+    def test_report_registry_traceability_requires_claims_and_urls_in_evidence_register(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_survey_dir(topic="Traceability Gate")
+        write_jsonl(
+            survey_dir / "sources.jsonl",
+            [
+                {
+                    "source_id": "S1",
+                    "title": "Pricing",
+                    "url": "https://example.com/pricing",
+                    "source_type": "official",
+                    "date_checked": "2026-06-13",
+                    "credibility": "high",
+                }
+            ],
+        )
+        write_jsonl(
+            survey_dir / "evidence.jsonl",
+            [
+                {
+                    "evidence_id": "E1",
+                    "source_id": "S1",
+                    "quote_or_summary": "Pricing is $20/month.",
+                    "locator": "pricing",
+                    "confidence": "high",
+                }
+            ],
+        )
+        write_jsonl(
+            survey_dir / "claims.jsonl",
+            [
+                {
+                    "claim_id": "C1",
+                    "claim": "Pricing is $20/month.",
+                    "supporting_evidence_ids": ["E1"],
+                    "status": "supported",
+                }
+            ],
+        )
+        report = (
+            "# Final Report: Traceability Gate\n\n"
+            "## Main Narrative\n\n"
+            "Pricing is $20/month.\n\n"
+            "## Appendix: Evidence Register\n\n"
+            "### Decision-Critical Claims\n\n"
+            "No entries mapped here.\n\n"
+            "## Appendix: Source Notes\n\n"
+            "- https://example.com/pricing\n"
+        )
+        errors: list[str] = []
+        module.validate_report_registry_traceability(errors, report, survey_dir)
+        self.assertTrue(any("Decision-Critical Claims must map" in err for err in errors), errors)
+
+    def test_report_dimension_chapter_allows_nested_subheadings(self) -> None:
+        module = load_survey_round_module()
+        report = (
+            "# Final Report: Nested Headings\n\n"
+            "## Main Narrative\n\n"
+            "### User Pain\n\n"
+            "#### Core Evidence\n\n"
+            "Users spend over four hours per week manually tracking job applications across spreadsheets and portals.\n\n"
+            "#### Counter-evidence\n\n"
+            "Occasional applicants apply to very few roles and do not adopt specialized workflow tools.\n\n"
+            "## Appendix: Evidence Register\n"
+        )
+        errors: list[str] = []
+        module.validate_report_framework_dimension_chapters(errors, report, module.labels("en"), ["User Pain"])
+        self.assertEqual(errors, [])
+
+    def test_detect_rounds_supports_three_digit_round_numbers(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_survey_dir(topic="Many Rounds")
+        (survey_dir / "100-evidence-plan.md").write_text("# Round 100\n", encoding="utf-8")
+        self.assertIn(100, module.detect_rounds(survey_dir))
+
+    def test_residual_at_3_flag_must_match_residual_vector(self) -> None:
+        survey_dir = self.init_round()
+        self._write_substantive_required_files(survey_dir, include_report=False, evolver_decision="Keep.")
+        evolver_path = survey_dir / "01-evolver.md"
+        evolver_text = evolver_path.read_text(encoding="utf-8").replace(
+            "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+            "r_q=0, r_c=1, r_e=3, r_h=1, r_a=1, r_s=1, r_j=0",
+        )
+        evolver_path.write_text(evolver_text, encoding="utf-8")
+
+        result = run_cli("check", str(survey_dir))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("states 'Any residual at 3: no' but residual vector has r_e=3", result.stdout)
+
+    def test_final_decision_cannot_pass_when_voi_exceeds_cost(self) -> None:
+        survey_dir = self.init_round()
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=94,
+            evolver_decision="Final.",
+            evolver_evidence_needed="No desk-research target remains.",
+        )
+        evolver_path = survey_dir / "01-evolver.md"
+        evolver_text = evolver_path.read_text(encoding="utf-8").replace(
+            "VOI greater than cost: no.",
+            "VOI greater than cost: yes.",
+        )
+        evolver_path.write_text(evolver_text, encoding="utf-8")
+
+        result = run_cli("check-final", str(survey_dir))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Decision cannot be Final while 'VOI greater than cost: yes'", result.stdout)
+
+    def test_final_check_rejects_unreconstructed_question_residual(self) -> None:
+        survey_dir = self.init_round()
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=94,
+            evolver_decision="Final.",
+            evolver_evidence_needed="No desk-research target remains.",
+        )
+        for path in (survey_dir / "index.md", survey_dir / "01-evolver.md"):
+            text = path.read_text(encoding="utf-8").replace(
+                "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+                "r_q=2, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+            )
+            path.write_text(text, encoding="utf-8")
+
+        result = run_cli("check-final", str(survey_dir))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("final residual gate requires r_q <= 1", result.stdout)
+        self.assertIn("final decision requires r_q <= 1", result.stdout)
+
+    def test_quality_gate_subscores_are_capped_by_level_2_residuals(self) -> None:
+        survey_dir = self.init_round()
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=95,
+            evolver_decision="Final.",
+            evolver_evidence_needed="Only live user interviews remain.",
+        )
+        evolver_path = survey_dir / "01-evolver.md"
+        evolver_path.write_text(
+            evolver_path.read_text(encoding="utf-8").replace(
+                "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+                "r_q=0, r_c=1, r_e=2, r_h=1, r_a=1, r_s=1, r_j=0",
+            ),
+            encoding="utf-8",
+        )
+        index_path = survey_dir / "index.md"
+        index_text = (
+            index_path.read_text(encoding="utf-8")
+            .replace(
+                "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+                "r_q=0, r_c=1, r_e=2, r_h=1, r_a=1, r_s=1, r_j=0",
+            )
+            .replace("Highest residual: 1.", "Highest residual: 2.")
+        )
+        index_path.write_text(index_text, encoding="utf-8")
+
+        blocked = run_cli("check-final", str(survey_dir))
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("subscore 'Evidence completeness' (19) exceeds residual-coupled cap (16) while r_e=2", blocked.stdout)
+
+        capped_text = (
+            index_text.replace("Evidence completeness: 19 / 20.", "Evidence completeness: 16 / 20.")
+            .replace("Total Score: 95 / 100.", "Total Score: 92 / 100.")
+        )
+        index_path.write_text(capped_text, encoding="utf-8")
+        passed = run_cli("check-final", str(survey_dir))
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+
+    def test_residual_gate_rejects_zero_evidence_residual_without_supported_claims(self) -> None:
+        survey_dir = self.init_round()
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=94,
+            evolver_decision="Final.",
+            evolver_evidence_needed="No desk-research target remains.",
+        )
+        claims_path = survey_dir / "claims.jsonl"
+        claims_text = claims_path.read_text(encoding="utf-8").replace('"supported"', '"partial"')
+        claims_path.write_text(claims_text, encoding="utf-8")
+        for path in (survey_dir / "index.md", survey_dir / "01-evolver.md"):
+            text = path.read_text(encoding="utf-8").replace(
+                "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+                "r_q=0, r_c=1, r_e=0, r_h=1, r_a=1, r_s=1, r_j=0",
+            )
+            path.write_text(text, encoding="utf-8")
+
+        result = run_cli("check-final", str(survey_dir))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot score r_e=0 when claims.jsonl contains no 'supported' claims", result.stdout)
+
+    def test_papers_define_unified_objective_evsi_and_three_exit_stopping_theory(self) -> None:
+        zh_paper = (ROOT / "如何拒绝AI谄媚人类.md").read_text(encoding="utf-8")
+        en_paper = (ROOT / "Rejecting-AI-Sycophancy-Toward-Humans.md").read_text(encoding="utf-8")
+
+        for paper in (zh_paper, en_paper):
+            self.assertIn(r"\Delta_{\mathrm{syc}}(q_{\mathrm{raw}})", paper)
+            self.assertIn(r"F(C) = \left\{a \in \mathcal{A} : h_k(a, C) = 1,\ \forall k \in K\right\}", paper)
+            self.assertIn(r"\mathrm{CVaR}_\alpha", paper)
+            self.assertIn(r"\Delta \ln P = \Delta \ln EPS_{\mathrm{fwd}} + \Delta \ln PE_{\mathrm{fwd}}", paper)
+            self.assertIn(r"\Theta_{\mathrm{imp}}(P_0, \delta)", paper)
+            self.assertIn(r"a_{\mathrm{reg}}^*", paper)
+            self.assertIn(r"\mathrm{EVPPI}_i(\pi_t)", paper)
+            self.assertIn(r"\mathrm{EVPI}(\pi_t)", paper)
+            self.assertIn(r"\mathrm{EVSI}(d; \pi_t)", paper)
+            self.assertIn(r"\mathrm{NV}(d; \pi_t)", paper)
+            self.assertIn(r"\Pi_C \circ M_E \ne M_E \circ \Pi_C", paper)
+            self.assertIn(r"\mathrm{BS}", paper)
+            self.assertIn(r"\mathrm{ECE}", paper)
+            self.assertIn(r"\succ_{\mathrm{lex}}", paper)
+            self.assertIn(r"\mathcal{A}_{\mathrm{std}}", paper)
+            self.assertIn(r"\mathcal{A}_{\mathrm{cond}}", paper)
+
+    def test_gate_contradictions_and_index_evolver_parity(self) -> None:
+        survey_dir = self.init_round()
+        self._write_substantive_required_files(survey_dir, include_report=False, evolver_decision="Keep.")
+        index_path = survey_dir / "index.md"
+        base_index = index_path.read_text(encoding="utf-8")
+
+        # 1. Hard constraint self-contradiction on non-final check
+        index_path.write_text(
+            base_index.replace("Hard constraint gate status: pass.", "Hard constraint gate status: fail."),
+            encoding="utf-8",
+        )
+        hc_conflict = run_cli("check", str(survey_dir))
+        self.assertEqual(hc_conflict.returncode, 1)
+        self.assertIn("hard constraint gate contradicts itself", hc_conflict.stdout)
+
+        # 2. Residual gate pass with residual 3 & Highest residual mismatch on non-final check
+        index_path.write_text(
+            base_index.replace(
+                "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+                "r_q=0, r_c=1, r_e=3, r_h=1, r_a=1, r_s=1, r_j=0",
+            ).replace("Any residual at 3: no.", "Any residual at 3: yes."),
+            encoding="utf-8",
+        )
+        res_conflict = run_cli("check", str(survey_dir))
+        self.assertEqual(res_conflict.returncode, 1)
+        self.assertIn("states 'Highest residual: 1' but max(r_i) is 3", res_conflict.stdout)
+        self.assertIn("cannot state 'Residual gate status: pass' when any residual is 3", res_conflict.stdout)
+
+        # 3. Cross-file parity between index.md and latest evolver on check-final
+        final_dir = self.init_round(topic="Parity Check")
+        self._write_substantive_required_files(
+            final_dir,
+            report_score=92,
+            evolver_decision="Final.",
+            evolver_evidence_needed="Only external experiments remain.",
+        )
+        evolver_path = final_dir / "01-evolver.md"
+        evolver_path.write_text(
+            evolver_path.read_text(encoding="utf-8").replace(
+                "r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0",
+                "r_q=0, r_c=1, r_e=2, r_h=1, r_a=1, r_s=1, r_j=0",
+            ),
+            encoding="utf-8",
+        )
+        parity_fail = run_cli("check-final", str(final_dir))
+        self.assertEqual(parity_fail.returncode, 1)
+        self.assertIn("Residual Gate vector disagrees with latest round gate", parity_fail.stdout)
+
+    def test_provenance_clustering_duplicate_urls_and_verbatim_quotes(self) -> None:
+        survey_dir = self.init_round(topic="Provenance Clustering")
+        self._write_substantive_required_files(survey_dir, include_report=False, evolver_decision="Keep.")
+
+        # 3 sources sharing 1 syndicated source_group collapse to 1 independent cluster (< 3 required for standard mode)
+        sources_path = survey_dir / "sources.jsonl"
+        syndicated_rows = [
+            {
+                "source_id": "S1",
+                "title": "Wire Story Mirror A",
+                "url": "https://mirror-a.example.org/wire",
+                "source_type": "secondary",
+                "date_checked": "2026-06-13",
+                "credibility": "medium",
+                "source_group": "press-wire-2026-06",
+            },
+            {
+                "source_id": "S2",
+                "title": "Wire Story Mirror B",
+                "url": "https://mirror-b.example.org/wire",
+                "source_type": "secondary",
+                "date_checked": "2026-06-13",
+                "credibility": "medium",
+                "source_group": "press-wire-2026-06",
+            },
+            {
+                "source_id": "S3",
+                "title": "Wire Story Mirror C",
+                "url": "https://mirror-c.example.org/wire",
+                "source_type": "secondary",
+                "date_checked": "2026-06-13",
+                "credibility": "medium",
+                "source_group": "press-wire-2026-06",
+            },
+        ]
+        sources_path.write_text(
+            "\n".join(json.dumps(r) for r in syndicated_rows) + "\n",
+            encoding="utf-8",
+        )
+        clustered = run_cli("validate-evidence", str(survey_dir))
+        self.assertEqual(clustered.returncode, 1)
+        self.assertIn(
+            "expected at least 3 independent source groups (provenance clusters) for standard mode, found 1",
+            clustered.stdout,
+        )
+
+        # Duplicate canonical URLs (trailing slash / case / fragment) are rejected
+        dup_rows = [
+            dict(syndicated_rows[0], source_group="g1", url="https://Example.com/Policy/"),
+            dict(syndicated_rows[1], source_group="g2", url="https://example.com/Policy#section-2"),
+            dict(syndicated_rows[2], source_group="g3", url="https://example.com/pricing"),
+        ]
+        sources_path.write_text("\n".join(json.dumps(r) for r in dup_rows) + "\n", encoding="utf-8")
+        dup_res = run_cli("validate-evidence", str(survey_dir))
+        self.assertEqual(dup_res.returncode, 1)
+        self.assertIn("duplicate canonical url https://example.com/Policy across S1 and S2", dup_res.stdout)
+
+        # Verbatim quote mismatch is caught; exact substring passes
+        valid_sources = [
+            dict(syndicated_rows[0], source_group="g1", url="https://example.com"),
+            dict(syndicated_rows[1], source_group="g2", url="https://example.com/policy"),
+            dict(syndicated_rows[2], source_group="g3", url="https://example.com/pricing"),
+        ]
+        sources_path.write_text("\n".join(json.dumps(r) for r in valid_sources) + "\n", encoding="utf-8")
+        evidence_path = survey_dir / "evidence.jsonl"
+        ev_rows = [json.loads(line) for line in evidence_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        ev_rows[0]["source_text"] = "Job seekers repeat this manual application workflow four times per week."
+        ev_rows[0]["verbatim_quote"] = "automated bots are strictly prohibited"
+        evidence_path.write_text("\n".join(json.dumps(r) for r in ev_rows) + "\n", encoding="utf-8")
+        quote_fail = run_cli("validate-evidence", str(survey_dir))
+        self.assertEqual(quote_fail.returncode, 1)
+        self.assertIn("verbatim_quote does not appear in source_text", quote_fail.stdout)
+
+        ev_rows[0]["verbatim_quote"] = "repeat this manual application workflow"
+        evidence_path.write_text("\n".join(json.dumps(r) for r in ev_rows) + "\n", encoding="utf-8")
+        quote_ok = run_cli("validate-evidence", str(survey_dir))
+        self.assertEqual(quote_ok.returncode, 0, quote_ok.stdout + quote_ok.stderr)
+
+    def test_proper_scoring_calibration_brier_and_ece(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_round(topic="Calibration Audit")
+        self._write_substantive_required_files(survey_dir, include_report=False, evolver_decision="Keep.")
+
+        claims_path = survey_dir / "claims.jsonl"
+        claims = [json.loads(line) for line in claims_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        claims[0]["confidence_prob"] = 1.25
+        claims_path.write_text("\n".join(json.dumps(c) for c in claims) + "\n", encoding="utf-8")
+        bad_prob = run_cli("validate-evidence", str(survey_dir))
+        self.assertEqual(bad_prob.returncode, 1)
+        self.assertIn("confidence_prob must be a number between 0 and 1", bad_prob.stdout)
+
+        claims[0]["confidence_prob"] = 0.8
+        claims[0]["resolved_outcome"] = 1
+        claims[1]["confidence_prob"] = 0.9
+        claims[1]["resolved_outcome"] = 1
+        claims[2]["confidence_prob"] = 0.7
+        claims[2]["resolved_outcome"] = 0
+        claims_path.write_text("\n".join(json.dumps(c) for c in claims) + "\n", encoding="utf-8")
+        good_prob = run_cli("validate-evidence", str(survey_dir))
+        self.assertEqual(good_prob.returncode, 0, good_prob.stdout + good_prob.stderr)
+
+        cal = module.compute_claim_calibration(claims, num_bins=5)
+        # Brier = ((0.8-1)^2 + (0.9-1)^2 + (0.7-0)^2) / 3 = (0.04 + 0.01 + 0.49) / 3 = 0.54 / 3 = 0.18
+        self.assertEqual(cal["evaluated_claims"], 3)
+        self.assertAlmostEqual(float(cal["brier_score"]), 0.18, places=6)
+        self.assertIsNotNone(cal["ece"])
+        self.assertIsNotNone(cal["log_score"])
+
+    def test_calibrated_pass_score_override_requires_basis(self) -> None:
+        survey_dir = self.init_round(topic="Calibrated Threshold")
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=88,
+            evolver_decision="Final.",
+            evolver_evidence_needed="No desk-research target remains.",
+        )
+        meta_path = survey_dir / ".super-survey.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["calibration"] = {"pass_score": 88}
+        meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+        no_basis = run_cli("check-final", str(survey_dir))
+        self.assertEqual(no_basis.returncode, 1)
+        self.assertIn("calibration.pass_score override requires a non-empty calibration.basis", no_basis.stdout)
+
+        meta["calibration"] = {
+            "pass_score": 88,
+            "basis": "Cost-loss ROC calibration across 40 historical product-triage memos",
+        }
+        meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        with_basis = run_cli("check-final", str(survey_dir))
+        self.assertEqual(with_basis.returncode, 0, with_basis.stdout + with_basis.stderr)
+
+    def test_compute_state_and_lexicographic_decision_state_validation(self) -> None:
+        survey_dir = self.init_round(topic="Decision State Math")
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=94,
+            evolver_decision="Final.",
+            evolver_evidence_needed="Only post-launch cohort telemetry remains.",
+        )
+        state = {
+            "actions": ["full_automation", "assisted_copilot", "wait"],
+            "hard_constraints": {"platform_tos_compliant": True, "budget_within_cap": 1},
+            "action_constraints": {
+                "full_automation": {"platform_tos_compliant": 0},
+                "assisted_copilot": {"platform_tos_compliant": 1},
+                "wait": {"platform_tos_compliant": 1},
+            },
+            "scenarios": ["bull", "base", "bear"],
+            "scenario_probs": {"bull": 0.3, "base": 0.5, "bear": 0.2},
+            "credible_priors": [
+                {"bull": 0.4, "base": 0.4, "bear": 0.2},
+                {"bull": 0.1, "base": 0.5, "bear": 0.4},
+            ],
+            "utility_matrix": {
+                "full_automation": {"bull": 120.0, "base": 60.0, "bear": -200.0},
+                "assisted_copilot": {"bull": 80.0, "base": 40.0, "bear": -20.0},
+                "wait": {"bull": 0.0, "base": 5.0, "bear": 10.0},
+            },
+            "cvar_alpha": 0.8,
+            "prompt_fit_action": "full_automation",
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+            "desk_residual_keys": ["r_q", "r_c", "r_e", "r_a", "r_s", "r_j"],
+            "weights": {"r_q": 0.2, "r_c": 0.2, "r_e": 0.2, "r_h": 0.1, "r_a": 0.1, "r_s": 0.1, "r_j": 0.1},
+            "research_moves": [
+                {"id": "recheck_tos_faq", "kind": "desk", "evsi": 1.2, "cost": 1.5, "time_cost": 0.5},
+                {"id": "paid_pilot_cohort", "kind": "external", "evsi": 12.0, "cost": 4.0, "time_cost": 2.0},
+            ],
+        }
+        state_path = survey_dir / "decision-state.json"
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        computed = run_cli("compute-state", str(survey_dir), "--json")
+        self.assertEqual(computed.returncode, 0, computed.stdout + computed.stderr)
+        payload = json.loads(computed.stdout)
+        # full_automation is pruned from F(C) by action_constraints!
+        self.assertEqual(payload["feasible_actions"], ["assisted_copilot", "wait"])
+        metrics = payload["decision_metrics"]
+        self.assertEqual(metrics["bayes_optimal_action"], "assisted_copilot")
+        # EU(assisted_copilot) = 0.3*80 + 0.5*40 + 0.2*(-20) = 24 + 20 - 4 = 40.0
+        # EU(full_automation) = 0.3*120 + 0.5*60 + 0.2*(-200) = 36 + 30 - 40 = 26.0 -> Delta_syc = 14.0
+        self.assertAlmostEqual(metrics["expected_utility_by_action"]["assisted_copilot"], 40.0, places=5)
+        self.assertAlmostEqual(metrics["sycophancy_regret"], 14.0, places=5)
+        # Perfect info over F(C)={assisted_copilot, wait}: 0.3*80 + 0.5*40 + 0.2*10 = 46.0 -> EVPI = 6.0
+        self.assertAlmostEqual(metrics["evpi"], 6.0, places=5)
+        # Bear loss for assisted_copilot has prob 0.2 and loss +20.0 -> CVaR_0.8 = 20.0
+        self.assertAlmostEqual(metrics["cvar_by_action"]["assisted_copilot"], 20.0, places=5)
+        self.assertEqual(metrics["minimax_regret_action"], "assisted_copilot")
+        self.assertTrue(payload["lexicographic_gate"]["final_ready"])
+        self.assertEqual(len(payload["phi_weight_sensitivity"]), 2)
+        self.assertLessEqual(payload["phi_weight_sensitivity"][0], payload["phi"])
+        self.assertGreaterEqual(payload["phi_weight_sensitivity"][1], payload["phi"])
+
+        final_ok = run_cli("check-final", str(survey_dir))
+        self.assertEqual(final_ok.returncode, 0, final_ok.stdout + final_ok.stderr)
+
+        # Positive net-value desk move must block Final at Tier 3 (stopping_net_value)
+        state["research_moves"][0]["evsi"] = 8.0
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        final_blocked = run_cli("check-final", str(survey_dir))
+        self.assertEqual(final_blocked.returncode, 1)
+        self.assertIn("Decision cannot be Final while positive net-value desk move", final_blocked.stdout)
+        self.assertIn("lexicographic final gate blocked at tier_3_stopping_net_value", final_blocked.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

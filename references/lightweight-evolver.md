@@ -24,7 +24,7 @@ Also read the `Decision Frame Integrity` section in `00-brief.md`. Treat the use
 
 Also read the `Decision Optimization Contract`. Carry forward its decision-critical variables, minimum direct evidence, implied expectations, constraint-specific recommendation branches, and anti-narrative regularizers.
 
-Also read the latest residual and hard-constraint notes in `index.md`. The evolver is the direction selector for residual-driven evidence iteration: it should choose the next round that can reduce the most decision-critical residual per unit cost, or explain why another desk-research move has low expected information value.
+Also read the latest residual and hard-constraint notes in `index.md` (and `decision-state.json` if present). Multi-round inquiry is a finite-horizon Belief-State MDP (POMDP): the evolver acts as a **myopic heuristic** direction selector for residual-driven evidence iteration, prioritizing moves with positive Net Value $\mathrm{NV}(d) = \mathrm{EVSI}(d) - c(d) - \delta\, t(d) > 0$ (which guarantees bounded global optimality only under adaptive submodularity, and otherwise must explicitly consider multi-step synergies or stopping budgets) or explaining why all remaining desk moves have $\mathrm{NV}(d) \le 0$.
 
 ## Step 1: Probe Assumptions
 
@@ -76,9 +76,10 @@ Before choosing, check whether an explicit kill criterion was met and whether it
 
 Before choosing, also check:
 
-- Residual vector: score `r_q/r_c/r_e/r_h/r_a/r_s/r_j` from 0-3 and identify whether any component is a decision-level gap.
-- VOI vs cost: would the next desk-research action likely change the action, reduce a major uncertainty, or correct a flawed judgment enough to justify its cost?
-- Hard constraints: are there legal, policy, budget, data, safety, responsibility, or user-specific constraints that block finalization regardless of the score?
+- Residual vector: score **ordinal**, EVPPI-anchored `r_q/r_c/r_e/r_h/r_a/r_s/r_j` from 0-3 (`0` resolved, `1` minor gap, `2` decision-level action-flipping gap, `3` severe blocking gap), enforcing orthogonal boundaries (`r_e` observable primary-fact gap vs `r_h` structural/causal mechanism uncertainty; `r_a` external adversary/substitute vs `r_s` internal parameter switching boundary) and separating **desk-reducible gaps** ($r^{\mathrm{desk}}$) from **external/future gaps** ($r^{\mathrm{ext}}$). Verify that `Any residual at 3: yes/no` matches the vector values.
+- EVSI Net Value vs cost: define $\mathrm{EVSI}(d)$ by **action-flipping impact** ($\mathbb{E}_y[\max_{a \in F(C)} \mathbb{E}_{\theta \mid y} U(a,\theta)] - \max_{a \in F(C)} \mathbb{E}_\theta U(a,\theta)$) and Net Value $\mathrm{NV}(d) = \mathrm{EVSI}(d) - c(d) - \delta\, t(d)$. Never output `Final` while `VOI greater than cost: yes` ($\sup_d \mathrm{NV}(d) > 0$) or while `r_q >= 2`.
+- Non-monotonicity & stagnation: residuals may legitimately rise when new counterevidence or hidden constraints appear; if consecutive targeted rounds fail to reduce a desk residual, narrow/pivot or reclassify the gap as external validation.
+- Hard constraints & lexicographic gate order: legal, policy, budget, data, safety, responsibility, or user-specific constraints define the feasible domain $F(C)$ and strictly dominate max residuals, EVSI stopping, and rubric scores (`hard constraints > max residual <= tau > sup NV(d) <= 0 > calibrated rubric score`).
 - Soft residuals: which gaps can be weighted and traded off by task risk?
 - Implied expectation reverse-check: which hidden future assumptions remain unsupported?
 - Future facts vs desk-researchable gaps: which uncertainties require time/interviews/experiments, and which can still be reduced by another desk research round?
@@ -122,7 +123,11 @@ Name the next round's evidence requirements:
 
 If the next evidence requirement needs interviews, experiments, legal review, or implementation rather than more desk research, say so in `Evidence Needed Next`. That can justify `Final` when the thesis remains usable and no desk-research target remains, or `Kill` when the current thesis should stop or switch to non-desk validation. Otherwise choose `Narrow` or `Pivot` and continue with the desk-research target.
 
-If any residual is still `3` and there is a desk-research move with `VOI greater than cost: yes`, choose `Keep`, `Narrow`, or `Pivot` and name that residual as the next target. If no residual is at `3`, hard constraints are satisfied, and the remaining desk-research VOI is below cost, choose `Final` when the original decision can be answered or `Kill` when the current thesis/path should stop.
+Apply the **three-exit stopping partition**:
+
+1. **Continue desk iteration (`Keep`, `Narrow`, or `Pivot`)**: any desk-reducible residual is at `3`, or a desk-reducible decision gap (`>= 2`) has `VOI greater than cost: yes`. Name that residual as the next target.
+2. **Standard convergence (`Final`)**: all major residuals are `<= 1`, `r_q <= 1`, hard constraints are satisfied, and `VOI greater than cost: no`.
+3. **Bounded conditional termination (`Final` with conditional tree, or `Kill`)**: desk-reducible residuals are exhausted (`<= 1` and `VOI greater than cost: no`), `r_q <= 1`, no residual is at `3`, and hard constraints hold, while external/future gaps remain at `2` (for `Final`, the final report must forbid unconditional single-path advice and emit a conditional decision tree plus an external-validation handoff; for `Kill`, a verified kill criterion stops the current thesis/path).
 
 After `Keep`, `Narrow`, or `Pivot`, autonomous continuation is the default: create the next round immediately and continue the staged workflow. Do not stop with "ready for the next round" or ask the user how to proceed unless the user explicitly requested checkpoint approval or a real blocker prevents progress.
 

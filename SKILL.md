@@ -143,14 +143,14 @@ reporting.
 
 | Node | Work | Runtime method |
 |---|---|---|
-| Brief / Frame Contract | Preserve the original question, reconstruct the objective function, split facts/assumptions/inferences/value judgments, define constraints, candidate actions, and the research framework. | Objective reconstruction; assumption split; object/action split; constraint modeling |
-| Evidence Plan / Minimum Direct Evidence | Define the target residual to reduce, decision-critical variables, minimum direct evidence, priority source types, disconfirming evidence, missing-evidence handling, and framework-level evidence needs before source collection. | Residual descent direction; VOI vs cost; evidence standard; counterfactual probes; sensitivity variables; anti-narrative regularizers |
-| Research | Collect current and primary evidence according to the plan, update source/claim/evidence registries, record contradictions, confidence, freshness, and framework coverage. | Claim-level evidence; source freshness; contradiction tracking; Bayesian update inputs |
+| Brief / Frame Contract | Preserve the original question, reconstruct the true objective over feasible set `F(C)` to prevent sycophancy regret, split facts/assumptions/inferences/value judgments, define hard/soft constraints, candidate actions, and the research framework. | Objective reconstruction; sycophancy-regret guard; assumption split; object/action split; feasible-set constraint modeling |
+| Evidence Plan / Minimum Direct Evidence | Define the target residual to reduce, decision-critical variables, minimum direct evidence, independent provenance clusters, disconfirming evidence, missing-evidence handling, and framework-level evidence needs before source collection. | Myopic EVSI net-value heuristic (`NV(d) = EVSI(d) - cost`); VOI vs cost; evidence standard; counterfactual probes; sensitivity variables; provenance-entropy & anti-narrative regularizers |
+| Research | Collect current and primary evidence according to the plan, update source/claim/evidence registries (including `source_group` provenance clusters and calibrated `confidence_prob` when available), record contradictions, confidence, freshness, and framework coverage. | Claim-level evidence; provenance clustering & deduplication; source freshness; contradiction tracking; hierarchical Bayesian update inputs |
 | Post-Research Brainstorming | Re-open candidate explanations after evidence exists, compare multi-start perspectives, identify likely errors, next evidence moves, and evidence-triggered framework refinements. | Multi-start perspectives; counterfactual reframing; sensitivity focus; framework refinement |
-| Redteam | Attack the strongest current argument, substitutes, hidden assumptions, kill criteria, and anti-narrative regularizers. | Counterfactual testing; adversarial validation; regularization against popular narratives |
-| Synthesis | Integrate evidence and objections into sensitivity analysis, implied-expectation reverse-checks, Bayesian updates, scenarios, decision trees, and constraint-specific recommendation branches. | Sensitivity analysis; implied-expectation reverse-check; Bayesian updating; scenarios; decision tree output |
-| Evolver | Diagnose residuals `r_q/r_c/r_e/r_h/r_a/r_s/r_j`, compare expected information value with research cost, decide Keep / Narrow / Pivot / Kill / Final, separate future facts from desk-researchable gaps, and generate the next-round target or finalization rationale. | Residual vector; hard constraints; VOI stopping rule; multi-start search control; adversarial validation; evidence-driven continuation |
-| Final Report | Write a standalone human decision memo with body sections from the framework, decision logic, recommendation, change triggers, next actions, limits, and appendices. | Decision memo; constraint-specific recommendation; residual gate; hard-constraint gate; quality gate |
+| Redteam | Attack the strongest current argument, substitutes, hidden assumptions, kill criteria, and anti-narrative regularizers (including single-cluster provenance concentration). | Counterfactual testing; adversarial validation; provenance-entropy & narrative-similarity regularization against popular narratives |
+| Synthesis | Integrate evidence and objections into global/switching-boundary sensitivity analysis, regularized implied-expectation reverse-checks, minimax regret / CVaR robustness, imprecise-prior / ordinal log-odds Bayesian updates, backward-induction decision trees, and constraint-specific recommendation branches. | Sensitivity analysis (flip thresholds & interaction terms); implied-expectation feasible set; minimax regret & CVaR; Bayesian updating (5-level ordinal belief or credible intervals); scenarios; decision tree output |
+| Evolver | Diagnose orthogonal EVPPI-anchored ordinal residuals `r_q/r_c/r_e/r_h/r_a/r_s/r_j` (desk-reducible vs external/future), evaluate action-flipping EVSI Net Value `NV(d)` against research cost in a finite-horizon Belief-State MDP, apply the three-exit stopping partition (`Keep / Narrow / Pivot` vs standard or conditional `Final` / `Kill`), and generate the next-round target or finalization rationale. | EVPPI-anchored ordinal residual vector; desk vs external residual split; hard constraints; three-exit VOI stopping rule (`sup NV(d) <= 0`); non-monotone iteration & stagnation guard; structured `decision-state.json` consistency |
+| Final Report | Write a standalone human decision memo with body sections from the framework, decision logic, recommendation, change triggers, next actions, limits, and appendices, gated by strict lexicographic priority. | Decision memo; constraint-specific recommendation; lexicographic gates (hard constraints > max residual > stopping NV > calibrated quality gate) |
 
 ### Superpowers Brainstorming Loop
 
@@ -266,13 +266,15 @@ claims.jsonl
 evidence.jsonl
 ```
 
-Minimum JSONL schemas:
+Minimum JSONL schemas (plus optional mathematical audit fields):
 
-- `sources.jsonl`: `source_id`, `title`, `url`, `source_type`, `date_checked`, `credibility`
-- `evidence.jsonl`: `evidence_id`, `source_id`, `quote_or_summary`, `locator`, `confidence`
-- `claims.jsonl`: `claim_id`, `claim`, `supporting_evidence_ids`, `status`
+- `sources.jsonl`: `source_id`, `title`, `url`, `source_type`, `date_checked`, `credibility` (optional: `source_group` to cluster syndicated reposts or derivative citations of the same underlying event; minimum source counts apply to independent provenance groups, and duplicate canonical URLs are rejected)
+- `evidence.jsonl`: `evidence_id`, `source_id`, `quote_or_summary`, `locator`, `confidence` (optional: `verbatim_quote` and `source_text` for deterministic substring verification)
+- `claims.jsonl`: `claim_id`, `claim`, `supporting_evidence_ids`, `status` (optional: `confidence_prob` in `[0, 1]` and post-hoc `resolved_outcome` in `{0, 1}` for Brier Score and Expected Calibration Error auditing)
 
-Use stable IDs such as `S1`, `E1`, and `C1`. Every evidence item must reference an existing `source_id`. Every supported, partial, or contested claim must reference existing `evidence_id` values. The helper also rejects duplicate IDs and obviously weak claim-support pairs, such as a claim with numbers, entities, or key terms absent from the linked evidence. This is a lightweight guard; human citation judgment remains required.
+Use stable IDs such as `S1`, `E1`, and `C1`. Every evidence item must reference an existing `source_id`. Every supported, partial, or contested claim must reference existing `evidence_id` values. The helper also rejects duplicate IDs, duplicate canonical URLs, under-counted independent provenance clusters, and obviously weak claim-support pairs (where numbers, entities, or key terms are absent from linked evidence). Note that the built-in term/number overlap check (`claim_has_weak_support`) is strictly a **surface lexical heuristic**, not a mathematical proof of semantic entailment—pair it with `verbatim_quote` alignment and human citation verification on decision-critical claims.
+
+When quantitative decision parameters exist, record an optional `decision-state.json` in the survey directory (actions, hard constraints, scenarios / loss or utility matrices, residual vector and weights, candidate `research_moves` with `evsi`, `cost`, and `time_cost`, and rubric subscores) and run `python3 <skill-dir>/scripts/survey_round.py compute-state <survey-dir>` to deterministically compute feasible actions `F(C)`, `EVPI`, minimax regret, `CVaR`, residual weight-perturbation sensitivity, net value `NV(d)`, provenance entropy, Brier/ECE calibration, and lexicographic gate status. When `decision-state.json` is present, `check` and `check-final` automatically cross-validate it against `index.md` and the latest round artifacts.
 
 ### Staged Research Round
 
@@ -459,17 +461,25 @@ Super Survey supports arbitrary positive round numbers; evidence quality and the
 
 Score the final `report.md` on a 100-point rubric before finalizing, and record that score in `index.md` under `Final Report Quality Gate`. The gate must include parseable structured subscores for every rubric row (`Label: N / Max`); the helper sums those subscores and does not trust an unsupported total. Before `report.md` exists, record provisional quality notes in `NN-evolver.md` and `index.md` as provisional notes only.
 
-Also record the residual and hard-constraint gates in `index.md`. Use the residual vector from the paper:
+Also record the residual and hard-constraint gates in `index.md`. Use the orthogonal, EVPPI-anchored **ordinal** residual vector from the paper:
 
-- `r_q`: question residual, whether the original wording is still being treated as the objective function.
-- `r_c`: constraint residual, whether budget, time, risk, responsibility, or user-specific constraints are missing.
-- `r_e`: evidence residual, whether decision-critical claims lack direct evidence.
-- `r_h`: hypothesis residual, whether core assumptions remain fragile.
-- `r_a`: adversarial residual, whether the strongest objection has been handled.
-- `r_s`: sensitivity residual, whether conclusion-changing variables and thresholds are clear.
-- `r_j`: action residual, whether the reader knows what to do, wait for, monitor, or revisit.
+- `r_q`: question residual, whether the original wording is still being treated as the objective function (risking positive sycophancy regret $\Delta_{\mathrm{syc}} = U^*(a^*) - U^*(a_{\mathrm{fit}})$).
+- `r_c`: constraint residual, whether budget, time, risk, responsibility, or user-specific constraints shaping feasible set $F(C)$ are missing.
+- `r_e`: evidence residual, whether observable primary facts or data definitions remain unverified (**orthogonal to `r_h`**).
+- `r_h`: hypothesis residual, whether structural causal mechanisms or out-of-sample extrapolations remain uncertain even after current facts are observed (**orthogonal to `r_e`**).
+- `r_a`: adversarial residual, whether external counter-arguments, substitutes, or competitive/regulatory responses remain untested (**orthogonal to `r_s`**).
+- `r_s`: sensitivity residual, whether internal parameter flip thresholds, global interaction effects, or minimax-regret boundaries remain unmapped (**orthogonal to `r_a`**).
+- `r_j`: action residual, whether conditional action mapping over the influence diagram / decision tree (what to do, wait for, monitor, or revisit) remains underspecified.
 
-Score each residual from `0` to `3`: `0` means resolved for the decision, `1` means minor gap, `2` means material but manageable gap, and `3` means decision-level gap. Soft residuals can be weighted by task risk, but hard constraints are pass/fail and cannot be offset by a high score elsewhere.
+Score each residual on an **ordinal** `0` to `3` scale anchored to normalized partial EVPI ($\rho_i = \mathrm{EVPPI}_i / (U_{\max} - U_{\min})$): `0` means resolved for the decision ($\rho_i \approx 0$, cannot flip the optimal action), `1` means minor gap unlikely to change the primary action, `2` means decision-level gap where plausible resolution can flip $a^*$ or shift a conditional branch threshold, and `3` means severe blocking gap where current expected utility is unidentifiable or dominated by sycophancy/violation risk. Because $r_i \in \{0,1,2,3\}$ is ordinal, gate admissibility uses non-compensatory max aggregation ($\max_i r_i \le \tau$), while any weighted sum $\Phi = \sum w_i r_i$ is strictly a tie-breaking diagnostic index (never treated as an objective physical quantity or continuous gradient descent). Separate **desk-reducible residuals** ($r^{\mathrm{desk}}$) from **external/future residuals** ($r^{\mathrm{ext}}$). Residual iteration is **non-monotone**: strong counterevidence or newly uncovered constraints can legitimately raise residuals round-over-round. Soft residuals can be weighted by task risk, while hard constraints are pass/fail (defining feasible set $F(C)$) and cannot be offset by a high score elsewhere.
+
+Final delivery enforces a **strict lexicographic gate hierarchy** ($\succ_{\mathrm{lex}}$):
+1. **Tier 1 — Hard Constraints (`F(C)` feasibility)**: `Hard constraints satisfied: yes` and `Hard constraint gate status: pass` (contradictory status declarations are rejected).
+2. **Tier 2 — Non-Compensatory Residual Ceiling (Ordinal EVPI Proxy)**: `r_q <= 1`, no residual at `3` (`max_i r_i <= 2`, and `max_i r_i^{\mathrm{desk}} <= 1` on `Final`), with `index.md` matching the latest round evolver vector.
+3. **Tier 3 — Optimal-Stopping Net Value Criterion**: desk-research Net Value $\sup_d \mathrm{NV}(d) = \sup_d [\mathrm{EVSI}(d) - c(d) - \delta\, t(d)] \le 0$ (`VOI greater than cost: no`).
+4. **Tier 4 — Calibratable Rubric Score**: 100-point rubric score meets the mode threshold (`80` / `90` / `95`, or an explicit calibrated override `{"calibration": {"pass_score": N, "basis": "..."}}` in `.super-survey.json` backed by cost-loss / ROC / Brier calibration).
+
+To resist same-model self-scoring sycophancy (Goodhart drift), `survey_round.py` enforces deterministic cross-gate invariants: `Any residual at 3: yes/no` and `Residual gate status` / `Hard constraint gate status` must be internally non-contradictory and consistent between `index.md` and the latest round; `r_e = 0` is rejected on finalization if `claims.jsonl` has no `supported` claim; `Final` is rejected if `r_q >= 2`, `VOI greater than cost: yes`, or `decision-state.json` computes `sup_nv > 0`; and any residual `>= 2` caps its corresponding `Final Report Quality Gate` subscore at 80% of maximum points (`16/20` or `12/15`).
 
 | Dimension | Points | What Good Looks Like |
 |---|---:|---|
@@ -486,12 +496,12 @@ Mode-specific thresholds are stricter for deeper work. `quick` can pass at 80 wh
 
 Use canonical English raw gates to decide whether to stop. In any artifact language, the first non-empty line under `Decision` / `判断` / `决策` must be exactly one of `Keep`, `Narrow`, `Pivot`, `Kill`, or `Final`; put localized explanation after that line.
 
-- `Keep`, `Narrow`, or `Pivot` always require another round.
-- `Final` means no desk-research target remains that could materially change the user's original decision, so the loop can move to final report writing.
-- `Kill` means the current thesis is not worth another desk-research round or should switch to non-desk validation.
-- Continue when a residual at `3` remains and a desk-research action has expected information value greater than its research cost.
-- Move toward final reporting when the raw decision is `Final` or `Kill`, no residual remains at `3`, hard constraints are satisfied, and the next desk-research action has low expected information value relative to cost.
-- Stop only after `report.md` exists, the `index.md` final quality score passes the selected mode threshold, the residual gate passes, the hard-constraint gate passes, the latest decision is `Final` or `Kill`, and `check-final` passes.
+- `Keep`, `Narrow`, or `Pivot` always require another round (Exit 3: desk-reducible decision gaps remain with `VOI greater than cost: yes`).
+- `Final` covers two valid stopping exits: **Standard Convergence** (all major residuals `<= 1`, hard constraints satisfied, desk `VOI greater than cost: no`) and **Bounded Conditional Termination** (desk-reducible residuals `<= 1`, `r_q <= 1`, no residual at `3`, hard constraints satisfied, desk `VOI greater than cost: no`, while external/future residuals remain at `2`—in which case `report.md` must output a conditional decision tree plus an external-validation handoff checklist rather than an unconditional single-path recommendation).
+- `Kill` means a verified kill criterion falsifies the current thesis/path or the work must stop desk iteration and switch to non-desk validation.
+- Expected information value (VOI) is positive only when plausible desk observations could **flip the recommended action or shift a branch threshold**; background facts that cannot alter the decision have zero VOI.
+- Never choose `Final` while `VOI greater than cost: yes` or while question-framing residual `r_q >= 2`.
+- Stop only after `report.md` exists, the `index.md` final quality score passes the selected mode threshold (respecting residual-coupled subscore caps), the residual gate passes, the hard-constraint gate passes, the latest decision is `Final` or `Kill`, and `check-final` passes.
 - `report.md` may explain uncertainty, future disclosure needs, or external validation needs, but the helper relies only on the raw evolver decision, the score threshold, the residual gate, and the hard-constraint gate.
 
 After `survey_round.py check` passes with a continuation warning for `Keep`, `Narrow`, or `Pivot`, treat that as an instruction to continue, not as a stopping point. Use the next-round target from `NN-evolver.md` / `index.md`, run `survey_round.py round <survey-dir> <N+1>` or `plan`, and continue through research, brainstorming, red-team, synthesis, and evolve.

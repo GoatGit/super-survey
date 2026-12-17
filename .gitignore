@@ -4,8 +4,11 @@ __pycache__/
 .coverage
 htmlcov/
 .code-review-graph/
+.ruff_cache/
+.claude/
 surveys/
 .DS_Store
 .obsidian/
 未命名*.canvas
 未命名*.base
+未命名*.md

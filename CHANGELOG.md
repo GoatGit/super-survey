@@ -10,10 +10,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - GitHub community files: CI workflow, issue templates, pull-request template, Code of Conduct, and Security Policy.
 - Standard `LICENSE` file naming for GitHub license detection.
+- Deterministic mathematical validation and `compute-state` CLI in `scripts/survey_round.py`: optional `decision-state.json` evaluation (`F(C)` feasibility, `EVPI`, `EVSI` net value `NV(d)`, discrete `CVaR_alpha`, Minimax Regret, Maximin robust utility, Sycophancy Regret `Delta_syc`, and exact `Phi` weight-perturbation sensitivity), provenance clustering (`source_group`), canonical URL deduplication, `verbatim_quote` substring verification, Brier/ECE proper scoring calibration (`confidence_prob` / `resolved_outcome`), `.super-survey.json` calibrated threshold overrides, and strict lexicographic gate enforcement (`hard constraints > max residual > stopping NV > calibrated rubric`).
+- Cross-gate consistency checks in `scripts/survey_round.py`: `Any residual at 3` and `Highest residual` parity, non-contradictory `Residual gate status` and `Hard constraint gate status`, `index.md` vs latest round gate parity on finalization, `Final` vs `VOI greater than cost: yes` guard, `r_q <= 1` finalization gate, `r_e = 0` registry-support anchoring, and 80% rubric subscore caps when linked residuals remain at `>= 2`.
 
 ### Changed
 
 - Renamed `license.txt` to `LICENSE`; updated links in all README languages.
+- Upgraded the mathematical foundations in the Chinese and English anti-sycophancy papers (`.md`, `.typ`, `.pdf`) and aligned `SKILL.md` / `references/*.md`: standard Bayesian and robust decision formulation over non-compensatory feasible set `F(C)` with `CVaR_alpha`, formal Sycophancy Regret `Delta_syc`, orthogonal EVPPI-anchored ordinal residuals and multi-rater calibration protocol, exact `EVPI` / `EVSI` Net Value stopping theory inside a finite-horizon Belief-State MDP, formal operator types with explicit non-commutativity counterexamples, provenance-clustered imprecise-prior Bayesian updating with Brier/ECE proper scoring rules, regularized ill-posed inverse expectation sets `Theta_imp`, backward-induction decision trees, and strict four-tier lexicographic gating.
+
+### Fixed
+
+- Validated `--date` as strict ISO `YYYY-MM-DD` and enforced path containment inside `surveys/` during `init`.
+- Preserved existing `.super-survey.json` mode/language metadata when re-running `init` on an existing survey directory.
+- Included quick-round and index template scaffold lines in `structural_values`, tightened `Decision-Critical Claims` appendix traceability, allowed nested subheadings inside report framework dimension chapters, and supported 3+ digit round detection.
 
 ## [0.1.0] - 2026-07-07
 

@@ -1,6 +1,6 @@
 # CODEX.md
 
-本项目使用公共 AI 开发规则模块：`.agents-rules/`。
+本项目使用可选的公共 AI 开发规则子模块：`.agents-rules/`（仅在本地已初始化时存在；未初始化时以本文件和 `AGENTS.local.md` 为准）。
 
 ## 基本规则
 

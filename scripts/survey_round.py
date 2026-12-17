@@ -7,9 +7,11 @@ import argparse
 import datetime as dt
 import functools
 import json
+import math
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 LANGUAGES = ("en", "zh", "ja")
 MODES = ("quick", "standard", "deep")
@@ -1591,22 +1593,7 @@ def hard_constraint_gate_template(language: str) -> str:
 
 
 def workflow_state_template(language: str) -> str:
-    if language == "zh":
-        return (
-            "- Workflow State: planning\n"
-            "- Pending Approval: none\n"
-            "- Resume Action: write the current stage artifact; if a tool approval was granted, run the approved tool and continue the same stage immediately\n"
-            "- Last Completed Stage: none\n"
-            "- State Note: awaiting_tool_approval is transient; approval resumes work and is not a checkpoint stop"
-        )
-    if language == "ja":
-        return (
-            "- Workflow State: planning\n"
-            "- Pending Approval: none\n"
-            "- Resume Action: write the current stage artifact; if a tool approval was granted, run the approved tool and continue the same stage immediately\n"
-            "- Last Completed Stage: none\n"
-            "- State Note: awaiting_tool_approval is transient; approval resumes work and is not a checkpoint stop"
-        )
+    del language
     return (
         "- Workflow State: planning\n"
         "- Pending Approval: none\n"
@@ -1637,13 +1624,13 @@ def metadata_path(survey_dir: Path) -> Path:
     return survey_dir / ".super-survey.json"
 
 
-def write_metadata(survey_dir: Path, topic: str, language: str) -> None:
+def write_metadata(survey_dir: Path, topic: str, language: str, mode: str = "standard") -> None:
     path = metadata_path(survey_dir)
     if path.exists():
         return
     path.write_text(
         json.dumps(
-            {"topic": topic, "language": language, "mode": "standard", "report_schema_version": REPORT_SCHEMA_VERSION},
+            {"topic": topic, "language": language, "mode": mode, "report_schema_version": REPORT_SCHEMA_VERSION},
             ensure_ascii=False,
             indent=2,
         )
@@ -1725,6 +1712,35 @@ def report_schema_version(survey_dir: Path) -> int:
     return REPORT_SCHEMA_VERSION
 
 
+def resolve_calibrated_pass_score(
+    survey_dir: Path,
+    mode: str,
+    errors: list[str] | None = None,
+) -> tuple[int, str | None]:
+    default_score = int(MODE_CONFIG[mode]["pass_score"])
+    data = read_metadata(survey_dir)
+    calibration = data.get("calibration")
+    if calibration is None:
+        return default_score, None
+    if not isinstance(calibration, dict):
+        if errors is not None:
+            errors.append(".super-survey.json: calibration must be a JSON object")
+        return default_score, None
+    raw_score = calibration.get("pass_score")
+    basis = calibration.get("basis")
+    if raw_score is None:
+        return default_score, basis.strip() if isinstance(basis, str) and basis.strip() else None
+    if isinstance(raw_score, bool) or not isinstance(raw_score, int) or not (1 <= raw_score <= 100):
+        if errors is not None:
+            errors.append(".super-survey.json: calibration.pass_score must be an integer between 1 and 100")
+        return default_score, None
+    if not isinstance(basis, str) or not basis.strip():
+        if errors is not None:
+            errors.append(".super-survey.json: calibration.pass_score override requires a non-empty calibration.basis")
+        return default_score, None
+    return raw_score, basis.strip()
+
+
 def table(cols: str) -> str:
     count = len([col for col in cols.split("|") if col.strip()])
     return f"| {cols} |\n|{'---|' * count}"
@@ -1753,6 +1769,23 @@ def placeholder_values(language: str) -> set[str]:
     }
 
 
+QUICK_ROUND_TEMPLATE_NOTES = (
+    "Round target:",
+    "Decision-critical variables:",
+    "Minimum direct evidence:",
+    "What evidence would change the action:",
+    "Key source/evidence notes:",
+    "Assumptions:",
+    "Candidate next moves:",
+    "Strongest objection:",
+    "Alternative explanation:",
+    "Kill or pivot trigger:",
+    "Current answer:",
+    "Confidence:",
+    "What changed:",
+)
+
+
 @functools.lru_cache(maxsize=None)
 def structural_values(language: str) -> frozenset[str]:
     label = labels(language)
@@ -1762,10 +1795,22 @@ def structural_values(language: str) -> frozenset[str]:
     values.update(str(probe) for probe in label["probes"])
     values.update(str(persona) for persona in label["personas"])
     values.update(str(note) for note in label["search_tool_notes"])
+    values.update(str(note) for note in label["wiki_status_notes"])
     values.update(str(note) for note in label["framework_refinement_notes"])
     values.update(str(note) for note in label["report_quality_gate_notes"])
     values.update(str(note) for note in label["evolver_quality_gate_notes"])
     values.update(str(note) for note in label.get("evidence_plan_template_notes", []))
+    values.update(QUICK_ROUND_TEMPLATE_NOTES)
+    for template_block in (
+        residual_gate_template(language),
+        hard_constraint_gate_template(language),
+        workflow_state_template(language),
+    ):
+        for raw_line in template_block.splitlines():
+            stripped_line = raw_line.strip()
+            values.add(stripped_line)
+            if stripped_line.startswith("- "):
+                values.add(stripped_line[2:].strip())
     for key in (
         "source_registry_note",
         "claim_registry_note",
@@ -1932,7 +1977,21 @@ def parse_quality_subscore(body: str, labels_for_dimension: tuple[str, ...], max
     return None
 
 
-def validate_quality_gate_subscores(errors: list[str], index_text: str, heading: str, total_score: int) -> None:
+RESIDUAL_RUBRIC_CAPS: tuple[tuple[str, tuple[str, ...], int], ...] = (
+    ("Anti-sycophancy / objective-function integrity", ("r_q", "r_c"), 16),
+    ("Evidence completeness", ("r_e",), 16),
+    ("Analysis and red-team quality", ("r_h", "r_a", "r_s"), 16),
+    ("Actionability", ("r_j",), 12),
+)
+
+
+def validate_quality_gate_subscores(
+    errors: list[str],
+    index_text: str,
+    heading: str,
+    total_score: int,
+    residuals: dict[str, int] | None = None,
+) -> None:
     body = section_body(index_text, heading)
     if body is None:
         return
@@ -1955,6 +2014,16 @@ def validate_quality_gate_subscores(errors: list[str], index_text: str, heading:
         errors.append(
             f"index.md: {heading} subscores total {subscore_total}, but Total Score is {total_score}"
         )
+
+    if residuals and len(residuals) == len(RESIDUAL_KEYS):
+        for rubric_label, residual_keys, cap in RESIDUAL_RUBRIC_CAPS:
+            high_keys = [key for key in residual_keys if residuals.get(key, 0) >= 2]
+            actual_subscore = parsed_scores.get(rubric_label, 0)
+            if high_keys and actual_subscore > cap:
+                high_desc = ", ".join(f"{key}={residuals[key]}" for key in high_keys)
+                errors.append(
+                    f"index.md: {heading} subscore '{rubric_label}' ({actual_subscore}) exceeds residual-coupled cap ({cap}) while {high_desc}"
+                )
 
 
 RESIDUAL_KEYS = ("r_q", "r_c", "r_e", "r_h", "r_a", "r_s", "r_j")
@@ -2031,11 +2100,49 @@ ANY_RESIDUAL_AT_3_LABELS = (
     r"是否存在残差为 3",
     r"3 の残差があるか",
 )
+HIGHEST_RESIDUAL_LABELS = (
+    r"Highest residual",
+    r"最高残差",
+    r"最大残差",
+)
 VOI_GREATER_THAN_COST_LABELS = (
     r"VOI greater than cost",
     r"VOI 大于成本",
     r"VOI がコストを上回る",
 )
+
+
+def parse_highest_residual(body: str) -> int | None:
+    for label_pattern in HIGHEST_RESIDUAL_LABELS:
+        match = re.search(rf"{label_pattern}\s*[:：]\s*(.+)", body, flags=re.IGNORECASE)
+        if not match:
+            continue
+        raw = match.group(1).strip().strip(".。；; ")
+        if "/" in raw:
+            continue
+        int_match = re.match(r"^([0-3])\b", raw)
+        if int_match:
+            return int(int_match.group(1))
+    return None
+
+
+def validate_any_residual_at_3_consistency(
+    errors: list[str],
+    label_prefix: str,
+    body: str,
+    residuals: dict[str, int],
+) -> None:
+    if len(residuals) < len(RESIDUAL_KEYS):
+        return
+    at_three = [key for key, value in residuals.items() if value >= 3]
+    if at_three and body_has_no_any(body, ANY_RESIDUAL_AT_3_LABELS):
+        errors.append(
+            f"{label_prefix}: states 'Any residual at 3: no' but residual vector has {', '.join(at_three)}=3"
+        )
+    elif not at_three and body_has_yes_any(body, ANY_RESIDUAL_AT_3_LABELS):
+        errors.append(
+            f"{label_prefix}: states 'Any residual at 3: yes' but all residual vector values are below 3"
+        )
 
 
 def validate_residual_gate_body(errors: list[str], path_name: str, body: str, *, final: bool) -> None:
@@ -2045,9 +2152,25 @@ def validate_residual_gate_body(errors: list[str], path_name: str, body: str, *,
             f"{path_name}: residual gate must record r_q/r_c/r_e/r_h/r_a/r_s/r_j as 0-3 values"
         )
         return
+    validate_any_residual_at_3_consistency(errors, f"{path_name}: residual gate", body, residuals)
+    actual_max = max(residuals.values())
+    declared_highest = parse_highest_residual(body)
+    if declared_highest is not None and declared_highest != actual_max:
+        errors.append(
+            f"{path_name}: residual gate states 'Highest residual: {declared_highest}' but max(r_i) is {actual_max}"
+        )
+    status_pass = body_has_status_any(body, RESIDUAL_GATE_STATUS_LABELS, "pass")
+    if status_pass and actual_max >= 3:
+        errors.append(
+            f"{path_name}: residual gate cannot state 'Residual gate status: pass' when any residual is 3"
+        )
     if final and any(value >= 3 for value in residuals.values()):
         errors.append(f"{path_name}: final residual gate cannot pass with any residual at 3")
-    if final and not body_has_status_any(body, RESIDUAL_GATE_STATUS_LABELS, "pass"):
+    if final and residuals.get("r_q", 0) >= 2:
+        errors.append(
+            f"{path_name}: final residual gate requires r_q <= 1 (question framing must be reconstructed before finalization)"
+        )
+    if final and not status_pass:
         errors.append(f"{path_name}: final residual gate must state 'Residual gate status: pass'")
 
 
@@ -2055,10 +2178,70 @@ def validate_hard_constraint_gate_body(errors: list[str], path_name: str, body: 
     if not any(re.search(rf"{label}\s*[:：]", body, flags=re.IGNORECASE) for label in HARD_CONSTRAINTS_SATISFIED_LABELS):
         errors.append(f"{path_name}: hard constraint gate must state 'Hard constraints satisfied: yes/no'")
         return
-    if final and not body_has_yes_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS):
+    satisfied_yes = body_has_yes_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+    satisfied_no = body_has_no_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+    status_pass = body_has_status_any(body, HARD_CONSTRAINT_STATUS_LABELS, "pass")
+    status_fail = body_has_status_any(body, HARD_CONSTRAINT_STATUS_LABELS, "fail")
+    if satisfied_yes and status_fail:
+        errors.append(
+            f"{path_name}: hard constraint gate contradicts itself ('Hard constraints satisfied: yes' with status 'fail')"
+        )
+    if satisfied_no and status_pass:
+        errors.append(
+            f"{path_name}: hard constraint gate contradicts itself ('Hard constraints satisfied: no' with status 'pass')"
+        )
+    if final and not satisfied_yes:
         errors.append(f"{path_name}: final hard constraint gate requires 'Hard constraints satisfied: yes'")
-    if final and not body_has_status_any(body, HARD_CONSTRAINT_STATUS_LABELS, "pass"):
+    if final and not status_pass:
         errors.append(f"{path_name}: final hard constraint gate must state 'Hard constraint gate status: pass'")
+
+
+def validate_index_evolver_gate_parity(
+    errors: list[str],
+    index_path: Path,
+    decision_path: Path,
+    mode: str,
+    label: dict[str, object],
+) -> None:
+    if not index_path.exists() or not decision_path.exists():
+        return
+    index_text = index_path.read_text(encoding="utf-8")
+    decision_text = decision_path.read_text(encoding="utf-8")
+    index_residual_body = section_body(index_text, str(label["index_headings"][10])) or ""
+    index_hard_body = section_body(index_text, str(label["index_headings"][11])) or ""
+    if mode == "quick" and decision_path.name.endswith("-round.md"):
+        round_gate_heading = str(label["quick_round_headings"][-2])
+    else:
+        round_gate_heading = str(label["evolver_headings"][4])
+    round_gate_body = section_body(decision_text, round_gate_heading) or ""
+    if not index_residual_body or not round_gate_body:
+        return
+
+    index_residuals = parse_residual_vector(index_residual_body)
+    round_residuals = parse_residual_vector(round_gate_body)
+    if (
+        len(index_residuals) == len(RESIDUAL_KEYS)
+        and len(round_residuals) == len(RESIDUAL_KEYS)
+        and index_residuals != round_residuals
+    ):
+        diffs = [
+            f"{key}: index={index_residuals[key]} vs {decision_path.name}={round_residuals[key]}"
+            for key in RESIDUAL_KEYS
+            if index_residuals[key] != round_residuals[key]
+        ]
+        errors.append(
+            "index.md: Residual Gate vector disagrees with latest round gate (" + ", ".join(diffs) + ")"
+        )
+
+    if index_hard_body:
+        index_hc_yes = body_has_yes_any(index_hard_body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+        index_hc_no = body_has_no_any(index_hard_body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+        round_hc_yes = body_has_yes_any(round_gate_body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+        round_hc_no = body_has_no_any(round_gate_body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+        if (index_hc_yes and round_hc_no) or (index_hc_no and round_hc_yes):
+            errors.append(
+                f"index.md: Hard Constraint Gate disagrees with {decision_path.name} on 'Hard constraints satisfied'"
+            )
 
 
 def validate_index_residual_and_hard_gates(
@@ -2104,23 +2287,38 @@ def validate_evolver_residual_and_voi(
         errors.append(
             f"{evolver_path.name}: Round Evidence Quality Gate must record r_q/r_c/r_e/r_h/r_a/r_s/r_j as 0-3 values"
         )
+    else:
+        validate_any_residual_at_3_consistency(
+            errors,
+            f"{evolver_path.name}: Round Evidence Quality Gate",
+            body,
+            residuals,
+        )
     if not re.search(r"Expected information value of next research\s*[:：]\s*\S+", body, flags=re.IGNORECASE):
         errors.append(f"{evolver_path.name}: Round Evidence Quality Gate must record expected information value")
     if not re.search(r"Research cost\s*[:：]\s*\S+", body, flags=re.IGNORECASE):
         errors.append(f"{evolver_path.name}: Round Evidence Quality Gate must record research cost")
-    if not (
-        body_has_yes_any(body, VOI_GREATER_THAN_COST_LABELS)
-        or body_has_no_any(body, VOI_GREATER_THAN_COST_LABELS)
-    ):
+    voi_yes = body_has_yes_any(body, VOI_GREATER_THAN_COST_LABELS)
+    voi_no = body_has_no_any(body, VOI_GREATER_THAN_COST_LABELS)
+    if not (voi_yes or voi_no):
         errors.append(f"{evolver_path.name}: Round Evidence Quality Gate must state 'VOI greater than cost: yes/no'")
     if not (
         body_has_yes_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS)
         or body_has_no_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS)
     ):
         errors.append(f"{evolver_path.name}: Round Evidence Quality Gate must state 'Hard constraints satisfied: yes/no'")
+    decision = parse_evolver_decision(evolver_path, label)
+    if decision == "Final" and voi_yes:
+        errors.append(
+            f"{evolver_path.name}: Decision cannot be Final while 'VOI greater than cost: yes'; continue desk iteration or record why desk VOI is exhausted"
+        )
     if final:
         if residuals and any(value >= 3 for value in residuals.values()):
             errors.append(f"{evolver_path.name}: final decision cannot pass with any residual at 3")
+        if decision == "Final" and residuals.get("r_q", 0) >= 2:
+            errors.append(
+                f"{evolver_path.name}: final decision requires r_q <= 1 (question framing cannot remain at a decision-level gap)"
+            )
         if not body_has_yes_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS):
             errors.append(f"{evolver_path.name}: final decision requires hard constraints satisfied")
 
@@ -2150,23 +2348,38 @@ def validate_quick_round_stopping_gate(
         or body_has_no_any(body, ANY_RESIDUAL_AT_3_LABELS)
     ):
         errors.append(f"{quick_path.name}: {gate_heading} must state 'Any residual at 3: yes/no'")
+    else:
+        validate_any_residual_at_3_consistency(
+            errors,
+            f"{quick_path.name}: {gate_heading}",
+            body,
+            residuals,
+        )
     if not re.search(r"Expected information value of next research\s*[:：]\s*\S+", body, flags=re.IGNORECASE):
         errors.append(f"{quick_path.name}: {gate_heading} must record expected information value")
     if not re.search(r"Research cost\s*[:：]\s*\S+", body, flags=re.IGNORECASE):
         errors.append(f"{quick_path.name}: {gate_heading} must record research cost")
-    if not (
-        body_has_yes_any(body, VOI_GREATER_THAN_COST_LABELS)
-        or body_has_no_any(body, VOI_GREATER_THAN_COST_LABELS)
-    ):
+    voi_yes = body_has_yes_any(body, VOI_GREATER_THAN_COST_LABELS)
+    voi_no = body_has_no_any(body, VOI_GREATER_THAN_COST_LABELS)
+    if not (voi_yes or voi_no):
         errors.append(f"{quick_path.name}: {gate_heading} must state 'VOI greater than cost: yes/no'")
     if not (
         body_has_yes_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS)
         or body_has_no_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS)
     ):
         errors.append(f"{quick_path.name}: {gate_heading} must state 'Hard constraints satisfied: yes/no'")
+    decision = parse_evolver_decision(quick_path, label)
+    if decision == "Final" and voi_yes:
+        errors.append(
+            f"{quick_path.name}: Decision cannot be Final while 'VOI greater than cost: yes'; continue desk iteration or record why desk VOI is exhausted"
+        )
     if final:
         if residuals and any(value >= 3 for value in residuals.values()):
             errors.append(f"{quick_path.name}: final quick decision cannot pass with any residual at 3")
+        if decision == "Final" and residuals.get("r_q", 0) >= 2:
+            errors.append(
+                f"{quick_path.name}: final quick decision requires r_q <= 1 (question framing cannot remain at a decision-level gap)"
+            )
         if not body_has_yes_any(body, HARD_CONSTRAINTS_SATISFIED_LABELS):
             errors.append(f"{quick_path.name}: final quick decision requires hard constraints satisfied")
 
@@ -2856,7 +3069,7 @@ def validate_report_registry_traceability(errors: list[str], text: str, survey_d
         claim_text = str(claim.get("claim") or "").strip()
         if not claim_text:
             continue
-        if claim_text not in evidence_register and claim_text not in text:
+        if claim_text not in evidence_register:
             missing_claims.append(str(claim.get("claim_id") or claim_text[:40]))
             continue
         supporting_ids = claim.get("supporting_evidence_ids")
@@ -2873,7 +3086,7 @@ def validate_report_registry_traceability(errors: list[str], text: str, survey_d
             url = source.get("url")
             if isinstance(url, str) and url:
                 linked_urls.append(url)
-        if linked_urls and not any(url in evidence_register or url in text for url in linked_urls):
+        if linked_urls and not any(url in evidence_register for url in linked_urls):
             missing_claims.append(str(claim.get("claim_id") or claim_text[:40]))
     if missing_claims:
         errors.append(
@@ -2928,14 +3141,19 @@ def headings_before_appendix(text: str, appendix_heading: str) -> list[str]:
 
 def body_for_markdown_heading(text: str, heading: str, appendix_heading: str) -> str:
     body = report_body_before_appendix(text, appendix_heading)
-    match = re.search(
-        rf"^(?P<marks>#{{2,6}})\s+{re.escape(heading)}\s*$\n(?P<body>.*?)(?=^#{{2,6}}\s+|\Z)",
+    heading_match = re.search(
+        rf"^(?P<marks>#{{2,6}})\s+{re.escape(heading)}\s*$\n?",
         body,
-        flags=re.MULTILINE | re.DOTALL,
+        flags=re.MULTILINE,
     )
-    if not match:
+    if not heading_match:
         return ""
-    return match.group("body")
+    level = len(heading_match.group("marks"))
+    remainder = body[heading_match.end() :]
+    next_heading = re.search(rf"^#{{2,{level}}}\s+", remainder, flags=re.MULTILINE)
+    if not next_heading:
+        return remainder
+    return remainder[: next_heading.start()]
 
 
 def validate_report_removed_headings(
@@ -3010,7 +3228,7 @@ def validate_report_quality(
 
     mode_config = MODE_CONFIG[mode]
     min_lines = int(mode_config["min_report_lines"])
-    pass_score = int(mode_config["pass_score"])
+    pass_score, _calibration_basis = resolve_calibrated_pass_score(survey_dir, mode)
 
     line_count = substantive_line_count(report_path, language)
     if line_count < min_lines:
@@ -3032,6 +3250,19 @@ def validate_report_quality(
 
     score_heading = str(label["report_quality_heading"])
     index_text = index_path.read_text(encoding="utf-8") if index_path.exists() else ""
+    residual_heading = str(label["index_headings"][10])
+    index_residual_body = section_body(index_text, residual_heading) or ""
+    index_residuals = parse_residual_vector(index_residual_body)
+    claims = safe_read_jsonl(survey_dir / "claims.jsonl")
+    if (
+        claims
+        and len(index_residuals) == len(RESIDUAL_KEYS)
+        and index_residuals.get("r_e") == 0
+        and not any(str(claim.get("status") or "").lower() == "supported" for claim in claims)
+    ):
+        errors.append(
+            "index.md: Residual Gate cannot score r_e=0 when claims.jsonl contains no 'supported' claims"
+        )
     score = parse_report_score(index_text, score_heading)
     if score is None:
         errors.append(f"index.md: {score_heading} must include a parseable 'Total Score: N / 100'")
@@ -3040,7 +3271,7 @@ def validate_report_quality(
         errors.append(
             "index.md: Final Report Quality Gate must include anti-sycophancy / objective-function integrity"
         )
-    validate_quality_gate_subscores(errors, index_text, score_heading, score)
+    validate_quality_gate_subscores(errors, index_text, score_heading, score, residuals=index_residuals)
     if score < pass_score:
         errors.append(f"index.md: {mode} mode requires report score >= {pass_score}")
 
@@ -3128,17 +3359,29 @@ def recommend_mode_command(args: argparse.Namespace) -> None:
     print(f"reason: {reason}")
 
 
+def validate_iso_date(value: str) -> str:
+    try:
+        parsed = dt.date.fromisoformat(value)
+    except ValueError:
+        print(f"ERROR: invalid --date value '{value}'; expected YYYY-MM-DD", file=sys.stderr)
+        raise SystemExit(2)
+    return parsed.isoformat()
+
+
 def init_survey(args: argparse.Namespace) -> None:
     root = Path(args.root).expanduser().resolve()
-    today = args.date or dt.date.today().isoformat()
+    today = validate_iso_date(args.date) if args.date else dt.date.today().isoformat()
     language = args.language
     mode = args.mode
     mode_config = MODE_CONFIG[mode]
     label = labels(language)
-    survey_dir = root / "surveys" / f"{today}-{slugify(args.topic)}"
+    surveys_root = (root / "surveys").resolve()
+    survey_dir = (surveys_root / f"{today}-{slugify(args.topic)}").resolve()
+    if surveys_root not in survey_dir.parents:
+        print(f"ERROR: survey directory escapes {surveys_root}: {survey_dir}", file=sys.stderr)
+        raise SystemExit(2)
     survey_dir.mkdir(parents=True, exist_ok=True)
-    write_metadata(survey_dir, args.topic, language)
-    update_metadata(survey_dir, mode=mode, language=language, report_schema_version=REPORT_SCHEMA_VERSION)
+    write_metadata(survey_dir, args.topic, language, mode=mode)
     create_registry_files(survey_dir)
 
     headings = label["brief_headings"]
@@ -3849,11 +4092,11 @@ def create_round(args: argparse.Namespace) -> None:
 
 def detect_rounds(survey_dir: Path) -> list[int]:
     rounds: set[int] = set()
-    for path in survey_dir.glob("[0-9][0-9]-*.md"):
-        try:
-            round_number = int(path.name[:2])
-        except ValueError:
+    for path in survey_dir.glob("*-*.md"):
+        match = re.match(r"^(\d+)-", path.name)
+        if not match:
             continue
+        round_number = int(match.group(1))
         if round_number > 0:
             rounds.add(round_number)
     return sorted(rounds)
@@ -4279,6 +4522,133 @@ def claim_has_weak_support(claim_text: str, evidence_text: str) -> bool:
     return not bool(claim_terms & evidence_terms)
 
 
+def normalize_canonical_url(url: str) -> str:
+    stripped = url.strip()
+    if not stripped:
+        return ""
+    parts = urlsplit(stripped)
+    if parts.scheme.lower() in {"http", "https"} and parts.netloc:
+        scheme = parts.scheme.lower()
+        netloc = parts.netloc.lower()
+        path = parts.path.rstrip("/")
+        return urlunsplit((scheme, netloc, path, parts.query, ""))
+    return stripped
+
+
+def source_provenance_group(source: dict[str, object], fallback_id: str) -> str:
+    raw_group = source.get("source_group")
+    if isinstance(raw_group, str) and raw_group.strip():
+        return f"group:{raw_group.strip()}"
+    raw_url = source.get("url")
+    if isinstance(raw_url, str) and raw_url.strip():
+        return f"url:{normalize_canonical_url(raw_url)}"
+    return f"id:{fallback_id}"
+
+
+def compute_provenance_metrics(
+    sources: list[dict[str, object]],
+    evidence: list[dict[str, object]],
+) -> dict[str, object]:
+    source_group_by_id: dict[str, str] = {}
+    source_group_counts: dict[str, int] = {}
+    for idx, source in enumerate(sources, start=1):
+        sid = str(source.get("source_id") or f"row_{idx}")
+        gid = source_provenance_group(source, sid)
+        source_group_by_id[sid] = gid
+        source_group_counts[gid] = source_group_counts.get(gid, 0) + 1
+
+    def distribution_stats(counts: dict[str, int]) -> tuple[float, float]:
+        total = sum(counts.values())
+        if total <= 0:
+            return 0.0, 0.0
+        shares = [count / total for count in counts.values() if count > 0]
+        max_share = max(shares) if shares else 0.0
+        entropy = -sum(p * math.log(p) for p in shares)
+        return round(max_share, 6), round(entropy, 6)
+
+    evidence_group_counts: dict[str, int] = {}
+    for item in evidence:
+        sid = str(item.get("source_id") or "")
+        if sid in source_group_by_id:
+            gid = source_group_by_id[sid]
+            evidence_group_counts[gid] = evidence_group_counts.get(gid, 0) + 1
+
+    src_max_share, src_entropy = distribution_stats(source_group_counts)
+    ev_max_share, ev_entropy = distribution_stats(evidence_group_counts)
+    return {
+        "source_count": len(sources),
+        "independent_group_count": len(source_group_counts),
+        "source_group_counts": source_group_counts,
+        "max_source_group_share": src_max_share,
+        "source_shannon_entropy": src_entropy,
+        "evidence_max_group_share": ev_max_share,
+        "evidence_shannon_entropy": ev_entropy,
+    }
+
+
+def compute_claim_calibration(
+    claims: list[dict[str, object]],
+    num_bins: int = 5,
+) -> dict[str, object]:
+    pairs: list[tuple[float, int]] = []
+    prob_only_count = 0
+    for claim in claims:
+        raw_prob = claim.get("confidence_prob")
+        if isinstance(raw_prob, bool) or not isinstance(raw_prob, (int, float)):
+            continue
+        prob = float(raw_prob)
+        if not (math.isfinite(prob) and 0.0 <= prob <= 1.0):
+            continue
+        prob_only_count += 1
+        raw_out = claim.get("resolved_outcome")
+        if isinstance(raw_out, bool):
+            outcome = 1 if raw_out else 0
+        elif isinstance(raw_out, int) and raw_out in (0, 1):
+            outcome = int(raw_out)
+        else:
+            continue
+        pairs.append((prob, outcome))
+
+    if not pairs:
+        return {
+            "claims_with_confidence_prob": prob_only_count,
+            "evaluated_claims": 0,
+            "brier_score": None,
+            "log_score": None,
+            "ece": None,
+        }
+
+    m = len(pairs)
+    brier = sum((p - y) ** 2 for p, y in pairs) / m
+    eps = 1e-12
+    log_score = sum(
+        y * math.log(min(1.0 - eps, max(eps, p)))
+        + (1 - y) * math.log(min(1.0 - eps, max(eps, 1.0 - p)))
+        for p, y in pairs
+    ) / m
+
+    bins: list[list[tuple[float, int]]] = [[] for _ in range(max(1, num_bins))]
+    b_count = len(bins)
+    for p, y in pairs:
+        idx = min(b_count - 1, int(p * b_count))
+        bins[idx].append((p, y))
+    ece = 0.0
+    for bucket in bins:
+        if not bucket:
+            continue
+        avg_p = sum(p for p, _ in bucket) / len(bucket)
+        avg_y = sum(y for _, y in bucket) / len(bucket)
+        ece += (len(bucket) / m) * abs(avg_p - avg_y)
+
+    return {
+        "claims_with_confidence_prob": prob_only_count,
+        "evaluated_claims": m,
+        "brier_score": round(brier, 6),
+        "log_score": round(log_score, 6),
+        "ece": round(ece, 6),
+    }
+
+
 def validate_evidence_registry(survey_dir: Path, mode: str) -> list[str]:
     errors: list[str] = []
     mode_config = MODE_CONFIG[mode]
@@ -4301,6 +4671,8 @@ def validate_evidence_registry(survey_dir: Path, mode: str) -> list[str]:
             errors.append(f"{filename}: expected at least {minimum} entries for {mode} mode, found {actuals[filename]}")
 
     source_ids: set[str] = set()
+    seen_canonical_urls: dict[str, str] = {}
+    independent_source_groups: set[str] = set()
     for index, source in enumerate(sources, start=1):
         row_id = str(source.get("source_id") or f"row {index}")
         require_fields(
@@ -4315,6 +4687,25 @@ def validate_evidence_registry(survey_dir: Path, mode: str) -> list[str]:
             if source_id in source_ids:
                 errors.append(f"sources.jsonl: duplicate source_id {source_id}")
             source_ids.add(source_id)
+        if "source_group" in source and source.get("source_group") is not None:
+            raw_group = source.get("source_group")
+            if not isinstance(raw_group, str) or not raw_group.strip():
+                errors.append(f"sources.jsonl: {row_id} source_group must be a non-empty string")
+        raw_url = source.get("url")
+        if isinstance(raw_url, str) and raw_url.strip():
+            canon_url = normalize_canonical_url(raw_url)
+            if canon_url in seen_canonical_urls:
+                errors.append(
+                    f"sources.jsonl: duplicate canonical url {canon_url} across {seen_canonical_urls[canon_url]} and {row_id}"
+                )
+            else:
+                seen_canonical_urls[canon_url] = row_id
+        independent_source_groups.add(source_provenance_group(source, row_id))
+
+    if len(sources) >= minimums["sources.jsonl"] and len(independent_source_groups) < minimums["sources.jsonl"]:
+        errors.append(
+            f"sources.jsonl: expected at least {minimums['sources.jsonl']} independent source groups (provenance clusters) for {mode} mode, found {len(independent_source_groups)}"
+        )
 
     evidence_ids: set[str] = set()
     evidence_by_id: dict[str, dict[str, object]] = {}
@@ -4336,6 +4727,21 @@ def validate_evidence_registry(survey_dir: Path, mode: str) -> list[str]:
             evidence_by_id[evidence_id] = item
         if isinstance(source_id, str) and source_id and source_id not in source_ids:
             errors.append(f"evidence.jsonl: {row_id} references missing source_id {source_id}")
+        if "verbatim_quote" in item and item.get("verbatim_quote") is not None:
+            raw_quote = item.get("verbatim_quote")
+            if not isinstance(raw_quote, str) or not raw_quote.strip():
+                errors.append(f"evidence.jsonl: {row_id} verbatim_quote must be a non-empty string")
+            elif "source_text" in item and item.get("source_text") is not None:
+                raw_src_text = item.get("source_text")
+                if not isinstance(raw_src_text, str):
+                    errors.append(f"evidence.jsonl: {row_id} source_text must be a string")
+                else:
+                    norm_quote = re.sub(r"\s+", " ", raw_quote).strip()
+                    norm_src = re.sub(r"\s+", " ", raw_src_text).strip()
+                    if norm_quote not in norm_src:
+                        errors.append(
+                            f"evidence.jsonl: {row_id} verbatim_quote does not appear in source_text"
+                        )
 
     claim_ids: set[str] = set()
     for index, claim in enumerate(claims, start=1):
@@ -4352,6 +4758,20 @@ def validate_evidence_registry(survey_dir: Path, mode: str) -> list[str]:
             if claim_id in claim_ids:
                 errors.append(f"claims.jsonl: duplicate claim_id {claim_id}")
             claim_ids.add(claim_id)
+        if "confidence_prob" in claim and claim.get("confidence_prob") is not None:
+            raw_prob = claim.get("confidence_prob")
+            if (
+                isinstance(raw_prob, bool)
+                or not isinstance(raw_prob, (int, float))
+                or not math.isfinite(float(raw_prob))
+                or not (0.0 <= float(raw_prob) <= 1.0)
+            ):
+                errors.append(f"claims.jsonl: {row_id} confidence_prob must be a number between 0 and 1")
+        if "resolved_outcome" in claim and claim.get("resolved_outcome") is not None:
+            raw_out = claim.get("resolved_outcome")
+            valid_outcome = isinstance(raw_out, bool) or (isinstance(raw_out, int) and raw_out in (0, 1))
+            if not valid_outcome:
+                errors.append(f"claims.jsonl: {row_id} resolved_outcome must be 0, 1, or boolean")
         supporting_ids = claim.get("supporting_evidence_ids")
         if not isinstance(supporting_ids, list):
             errors.append(f"claims.jsonl: {row_id} supporting_evidence_ids must be a list")
@@ -4393,6 +4813,677 @@ def decision_artifact_path(survey_dir: Path, round_number: int, mode: str) -> Pa
     return survey_dir / f"{round_number:02d}-evolver.md"
 
 
+def decision_state_path(survey_dir: Path) -> Path:
+    return survey_dir / "decision-state.json"
+
+
+def _is_binary_indicator(value: object) -> bool:
+    return isinstance(value, bool) or (isinstance(value, int) and value in (0, 1))
+
+
+def _indicator_is_true(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, int) and value == 1
+
+
+def compute_discrete_cvar(losses: list[float], probs: list[float], alpha: float) -> float:
+    if not losses or len(losses) != len(probs):
+        return 0.0
+    if alpha <= 0.0:
+        return sum(loss * prob for loss, prob in zip(losses, probs))
+    tail_mass = 1.0 - alpha
+    paired = sorted(zip(losses, probs), key=lambda pair: pair[0])
+    cum = 0.0
+    acc = 0.0
+    for loss, prob in paired:
+        if prob <= 0.0:
+            continue
+        prev = cum
+        cum += prob
+        overlap = max(0.0, cum - max(prev, alpha))
+        if overlap > 0.0:
+            acc += overlap * loss
+    return acc / tail_mass if tail_mass > 0.0 else paired[-1][0]
+
+
+def compute_weight_perturbation_bounds(
+    residuals: dict[str, int],
+    weights: dict[str, float],
+    delta: float = 0.5,
+) -> tuple[float, float]:
+    ordered = sorted((int(residuals[k]), float(weights[k])) for k in RESIDUAL_KEYS)
+    n = len(ordered)
+    low_factor = max(0.0, 1.0 - delta)
+    high_factor = 1.0 + delta
+    min_phi = float("inf")
+    max_phi = float("-inf")
+    for split in range(n + 1):
+        # Maximize: lower weights below split, higher weights from split upward
+        num_hi = 0.0
+        den_hi = 0.0
+        # Minimize: higher weights below split, lower weights from split upward
+        num_lo = 0.0
+        den_lo = 0.0
+        for idx, (r_val, base_w) in enumerate(ordered):
+            w_max = base_w * (low_factor if idx < split else high_factor)
+            w_min = base_w * (high_factor if idx < split else low_factor)
+            num_hi += w_max * r_val
+            den_hi += w_max
+            num_lo += w_min * r_val
+            den_lo += w_min
+        if den_hi > 0.0:
+            max_phi = max(max_phi, num_hi / den_hi)
+        if den_lo > 0.0:
+            min_phi = min(min_phi, num_lo / den_lo)
+    if not math.isfinite(min_phi) or not math.isfinite(max_phi):
+        return 0.0, 0.0
+    return round(min_phi, 6), round(max_phi, 6)
+
+
+def _parse_prob_vector(
+    raw_probs: object,
+    scenarios: list[str],
+    field_label: str,
+    errors: list[str],
+) -> list[float] | None:
+    vec: list[float] = []
+    if isinstance(raw_probs, dict):
+        for sc in scenarios:
+            val = raw_probs.get(sc)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+                errors.append(f"decision-state.json: {field_label}['{sc}'] must be a non-negative number")
+                return None
+            vec.append(float(val))
+    elif isinstance(raw_probs, list) and len(raw_probs) == len(scenarios):
+        for idx, val in enumerate(raw_probs):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+                errors.append(f"decision-state.json: {field_label}[{idx}] must be a non-negative number")
+                return None
+            vec.append(float(val))
+    else:
+        errors.append(
+            f"decision-state.json: {field_label} must map every scenario or provide {len(scenarios)} probabilities"
+        )
+        return None
+    total = sum(vec)
+    if abs(total - 1.0) > 1e-5:
+        errors.append(f"decision-state.json: {field_label} must sum to 1.0 (got {total:.6f})")
+        return None
+    return vec
+
+
+def _parse_action_scenario_matrix(
+    raw_matrix: object,
+    actions: list[str],
+    scenarios: list[str],
+    matrix_name: str,
+    errors: list[str],
+) -> dict[str, list[float]] | None:
+    if not isinstance(raw_matrix, dict):
+        errors.append(f"decision-state.json: {matrix_name} must be an object keyed by action")
+        return None
+    parsed: dict[str, list[float]] = {}
+    for action in actions:
+        row = raw_matrix.get(action)
+        if isinstance(row, dict):
+            vals: list[float] = []
+            for sc in scenarios:
+                val = row.get(sc)
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                    errors.append(f"decision-state.json: {matrix_name}['{action}']['{sc}'] must be a finite number")
+                    return None
+                vals.append(float(val))
+            parsed[action] = vals
+        elif isinstance(row, list) and len(row) == len(scenarios):
+            vals = []
+            for idx, val in enumerate(row):
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                    errors.append(f"decision-state.json: {matrix_name}['{action}'][{idx}] must be a finite number")
+                    return None
+                vals.append(float(val))
+            parsed[action] = vals
+        else:
+            errors.append(
+                f"decision-state.json: {matrix_name}['{action}'] must map every scenario or have length {len(scenarios)}"
+            )
+            return None
+    return parsed
+
+
+def evaluate_decision_state(
+    survey_dir: Path,
+    mode: str,
+    language: str,
+    *,
+    final: bool = False,
+) -> tuple[dict[str, object], list[str]]:
+    errors: list[str] = []
+    state_file = decision_state_path(survey_dir)
+    if not state_file.exists():
+        errors.append(f"decision-state.json does not exist in {survey_dir}")
+        return {}, errors
+    try:
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        errors.append(f"decision-state.json: invalid JSON ({exc.msg})")
+        return {}, errors
+    if not isinstance(raw, dict):
+        errors.append("decision-state.json: top-level value must be a JSON object")
+        return {}, errors
+
+    # 1. Actions & Hard Constraints -> Feasible set F(C)
+    raw_actions = raw.get("actions")
+    actions: list[str] = []
+    if not isinstance(raw_actions, list) or not raw_actions:
+        errors.append("decision-state.json: actions must be a non-empty list of action names")
+    else:
+        seen_actions: set[str] = set()
+        for item in raw_actions:
+            if not isinstance(item, str) or not item.strip():
+                errors.append("decision-state.json: every entry in actions must be a non-empty string")
+                continue
+            name = item.strip()
+            if name in seen_actions:
+                errors.append(f"decision-state.json: duplicate action '{name}'")
+                continue
+            seen_actions.add(name)
+            actions.append(name)
+
+    raw_global_hc = raw.get("hard_constraints", {})
+    global_hc_pass = True
+    blocking_global_hc: list[str] = []
+    if not isinstance(raw_global_hc, dict):
+        errors.append("decision-state.json: hard_constraints must be an object mapping constraint names to booleans or 0/1")
+        global_hc_pass = False
+    else:
+        for cname, cval in raw_global_hc.items():
+            if not _is_binary_indicator(cval):
+                errors.append(f"decision-state.json: hard_constraints['{cname}'] must be boolean or 0/1")
+                global_hc_pass = False
+            elif not _indicator_is_true(cval):
+                global_hc_pass = False
+                blocking_global_hc.append(str(cname))
+
+    feasible_actions = list(actions) if global_hc_pass else []
+    raw_action_hc = raw.get("action_constraints")
+    if raw_action_hc is not None:
+        if not isinstance(raw_action_hc, dict):
+            errors.append("decision-state.json: action_constraints must be an object keyed by action")
+            feasible_actions = []
+        elif global_hc_pass:
+            filtered: list[str] = []
+            for action in actions:
+                ac_map = raw_action_hc.get(action, {})
+                if not isinstance(ac_map, dict):
+                    errors.append(f"decision-state.json: action_constraints['{action}'] must be an object")
+                    continue
+                action_ok = True
+                for cname, cval in ac_map.items():
+                    if not _is_binary_indicator(cval):
+                        errors.append(f"decision-state.json: action_constraints['{action}']['{cname}'] must be boolean or 0/1")
+                        action_ok = False
+                    elif not _indicator_is_true(cval):
+                        action_ok = False
+                if action_ok:
+                    filtered.append(action)
+            feasible_actions = filtered
+
+    hard_constraints_pass = global_hc_pass and len(feasible_actions) > 0
+
+    # 2. Residuals, weights, and perturbation sensitivity
+    raw_residuals = raw.get("residuals")
+    residuals: dict[str, int] = {}
+    if not isinstance(raw_residuals, dict):
+        errors.append("decision-state.json: residuals must be an object mapping r_q..r_j to integers 0..3")
+    else:
+        for key in RESIDUAL_KEYS:
+            val = raw_residuals.get(key)
+            if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 3):
+                errors.append(f"decision-state.json: residuals['{key}'] must be an integer in 0..3")
+            else:
+                residuals[key] = val
+
+    raw_desk_keys = raw.get("desk_residual_keys")
+    desk_keys: list[str] = list(RESIDUAL_KEYS)
+    if raw_desk_keys is not None:
+        if not isinstance(raw_desk_keys, list) or not all(isinstance(k, str) and k in RESIDUAL_KEYS for k in raw_desk_keys):
+            errors.append("decision-state.json: desk_residual_keys must be a list of valid residual keys (r_q..r_j)")
+        else:
+            desk_keys = [str(k) for k in raw_desk_keys]
+
+    raw_weights = raw.get("weights")
+    norm_weights: dict[str, float] = {k: 1.0 / len(RESIDUAL_KEYS) for k in RESIDUAL_KEYS}
+    if raw_weights is not None:
+        if not isinstance(raw_weights, dict):
+            errors.append("decision-state.json: weights must be an object mapping r_q..r_j to non-negative numbers")
+        else:
+            parsed_w: dict[str, float] = {}
+            for key in RESIDUAL_KEYS:
+                val = raw_weights.get(key)
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+                    errors.append(f"decision-state.json: weights['{key}'] must be a non-negative number")
+                else:
+                    parsed_w[key] = float(val)
+            if len(parsed_w) == len(RESIDUAL_KEYS):
+                w_sum = sum(parsed_w.values())
+                if w_sum <= 0.0:
+                    errors.append("decision-state.json: weights must have positive total sum")
+                else:
+                    norm_weights = {k: parsed_w[k] / w_sum for k in RESIDUAL_KEYS}
+
+    delta = 0.5
+    if "weight_perturbation" in raw and raw.get("weight_perturbation") is not None:
+        raw_delta = raw.get("weight_perturbation")
+        if (
+            isinstance(raw_delta, bool)
+            or not isinstance(raw_delta, (int, float))
+            or not (0.0 <= float(raw_delta) <= 0.95)
+        ):
+            errors.append("decision-state.json: weight_perturbation must be a number in [0.0, 0.95]")
+        else:
+            delta = float(raw_delta)
+
+    tau = 2
+    if "tau" in raw and raw.get("tau") is not None:
+        raw_tau = raw.get("tau")
+        if isinstance(raw_tau, bool) or not isinstance(raw_tau, int) or not (0 <= raw_tau <= 3):
+            errors.append("decision-state.json: tau must be an integer in 0..3")
+        else:
+            tau = raw_tau
+    tau_desk = 1
+    if "tau_desk" in raw and raw.get("tau_desk") is not None:
+        raw_tau_desk = raw.get("tau_desk")
+        if isinstance(raw_tau_desk, bool) or not isinstance(raw_tau_desk, int) or not (0 <= raw_tau_desk <= 3):
+            errors.append("decision-state.json: tau_desk must be an integer in 0..3")
+        else:
+            tau_desk = raw_tau_desk
+
+    max_residual = max(residuals.values()) if len(residuals) == len(RESIDUAL_KEYS) else 3
+    max_desk_residual = (
+        max((residuals[k] for k in desk_keys), default=0)
+        if len(residuals) == len(RESIDUAL_KEYS)
+        else 3
+    )
+    any_residual_at_3 = max_residual >= 3
+    phi = (
+        round(sum(norm_weights[k] * residuals[k] for k in RESIDUAL_KEYS), 6)
+        if len(residuals) == len(RESIDUAL_KEYS)
+        else None
+    )
+    phi_bounds = (
+        list(compute_weight_perturbation_bounds(residuals, norm_weights, delta=delta))
+        if len(residuals) == len(RESIDUAL_KEYS)
+        else None
+    )
+
+    # 3. Scenario-action Bayesian / Robust / Minimax Regret / CVaR / EVPI / Sycophancy Regret
+    decision_metrics: dict[str, object] = {}
+    raw_scenarios = raw.get("scenarios")
+    if raw_scenarios is not None:
+        if not isinstance(raw_scenarios, list) or not raw_scenarios or not all(isinstance(s, str) and s.strip() for s in raw_scenarios):
+            errors.append("decision-state.json: scenarios must be a non-empty list of scenario names")
+        elif actions:
+            scenarios = [s.strip() for s in raw_scenarios]
+            u_mat = (
+                _parse_action_scenario_matrix(raw["utility_matrix"], actions, scenarios, "utility_matrix", errors)
+                if "utility_matrix" in raw and raw["utility_matrix"] is not None
+                else None
+            )
+            l_mat = (
+                _parse_action_scenario_matrix(raw["loss_matrix"], actions, scenarios, "loss_matrix", errors)
+                if "loss_matrix" in raw and raw["loss_matrix"] is not None
+                else None
+            )
+            if u_mat is None and l_mat is not None:
+                u_mat = {a: [-v for v in vals] for a, vals in l_mat.items()}
+            elif l_mat is None and u_mat is not None:
+                l_mat = {a: [-v for v in vals] for a, vals in u_mat.items()}
+
+            cvar_alpha = 0.8
+            if "cvar_alpha" in raw and raw.get("cvar_alpha") is not None:
+                raw_alpha = raw.get("cvar_alpha")
+                if isinstance(raw_alpha, bool) or not isinstance(raw_alpha, (int, float)) or not (0.0 <= float(raw_alpha) < 1.0):
+                    errors.append("decision-state.json: cvar_alpha must be in [0.0, 1.0)")
+                else:
+                    cvar_alpha = float(raw_alpha)
+
+            probs: list[float] | None = None
+            if "scenario_probs" in raw and raw.get("scenario_probs") is not None:
+                probs = _parse_prob_vector(raw["scenario_probs"], scenarios, "scenario_probs", errors)
+
+            active_feasible = list(feasible_actions)
+            if l_mat is not None and probs is not None:
+                cvar_by_action = {
+                    a: round(compute_discrete_cvar(l_mat[a], probs, cvar_alpha), 6)
+                    for a in actions
+                }
+                decision_metrics["cvar_alpha"] = cvar_alpha
+                decision_metrics["cvar_by_action"] = cvar_by_action
+                if "cvar_limit" in raw and raw.get("cvar_limit") is not None:
+                    raw_limit = raw.get("cvar_limit")
+                    if isinstance(raw_limit, bool) or not isinstance(raw_limit, (int, float)) or not math.isfinite(float(raw_limit)):
+                        errors.append("decision-state.json: cvar_limit must be a finite number")
+                    else:
+                        limit_val = float(raw_limit)
+                        active_feasible = [a for a in active_feasible if cvar_by_action[a] <= limit_val + 1e-12]
+                        decision_metrics["cvar_limit"] = limit_val
+                        decision_metrics["cvar_feasible_actions"] = list(active_feasible)
+                        if not active_feasible:
+                            hard_constraints_pass = False
+
+            if l_mat is not None and active_feasible:
+                best_loss_per_scenario = [
+                    min(l_mat[a][s_idx] for a in active_feasible)
+                    for s_idx in range(len(scenarios))
+                ]
+                max_regret_by_action = {
+                    a: round(
+                        max(l_mat[a][s_idx] - best_loss_per_scenario[s_idx] for s_idx in range(len(scenarios))),
+                        6,
+                    )
+                    for a in active_feasible
+                }
+                minimax_action = min(active_feasible, key=lambda a: max_regret_by_action[a])
+                decision_metrics["max_regret_by_action"] = max_regret_by_action
+                decision_metrics["minimax_regret_action"] = minimax_action
+
+            if u_mat is not None and probs is not None and active_feasible:
+                eu_by_action = {
+                    a: sum(u_mat[a][i] * probs[i] for i in range(len(scenarios)))
+                    for a in actions
+                }
+                best_action = max(active_feasible, key=lambda a: eu_by_action[a])
+                best_eu = eu_by_action[best_action]
+                perfect_info_eu = sum(
+                    probs[i] * max(u_mat[a][i] for a in active_feasible)
+                    for i in range(len(scenarios))
+                )
+                evpi = max(0.0, perfect_info_eu - best_eu)
+                decision_metrics["expected_utility_by_action"] = {a: round(v, 6) for a, v in eu_by_action.items()}
+                decision_metrics["bayes_optimal_action"] = best_action
+                decision_metrics["evpi"] = round(evpi, 6)
+
+                fit_action = raw.get("prompt_fit_action")
+                if fit_action is not None:
+                    if not isinstance(fit_action, str) or fit_action not in u_mat:
+                        errors.append("decision-state.json: prompt_fit_action must reference an existing action")
+                    else:
+                        decision_metrics["prompt_fit_action"] = fit_action
+                        decision_metrics["sycophancy_regret"] = round(best_eu - eu_by_action[fit_action], 6)
+
+            if u_mat is not None and "credible_priors" in raw and raw.get("credible_priors") is not None and active_feasible:
+                raw_priors = raw.get("credible_priors")
+                if not isinstance(raw_priors, list) or not raw_priors:
+                    errors.append("decision-state.json: credible_priors must be a non-empty list of probability distributions")
+                else:
+                    prior_vecs: list[list[float]] = []
+                    for p_idx, p_entry in enumerate(raw_priors):
+                        vec = _parse_prob_vector(p_entry, scenarios, f"credible_priors[{p_idx}]", errors)
+                        if vec is not None:
+                            prior_vecs.append(vec)
+                    if len(prior_vecs) == len(raw_priors):
+                        worst_eu = {
+                            a: round(
+                                min(sum(u_mat[a][i] * pv[i] for i in range(len(scenarios))) for pv in prior_vecs),
+                                6,
+                            )
+                            for a in active_feasible
+                        }
+                        decision_metrics["maximin_utility_by_action"] = worst_eu
+                        decision_metrics["maximin_robust_action"] = max(active_feasible, key=lambda a: worst_eu[a])
+
+    # 4. Research moves & EVSI Net Value stopping criterion
+    raw_moves = raw.get("research_moves", [])
+    evaluated_moves: list[dict[str, object]] = []
+    if not isinstance(raw_moves, list):
+        errors.append("decision-state.json: research_moves must be a list")
+    else:
+        for idx, move in enumerate(raw_moves):
+            if not isinstance(move, dict):
+                errors.append(f"decision-state.json: research_moves[{idx}] must be an object")
+                continue
+            move_id = str(move.get("id") or move.get("name") or f"move_{idx + 1}")
+            evsi = move.get("evsi")
+            cost = move.get("cost")
+            if isinstance(evsi, bool) or not isinstance(evsi, (int, float)) or not math.isfinite(float(evsi)) or float(evsi) < 0.0:
+                errors.append(f"decision-state.json: research_moves['{move_id}'].evsi must be a non-negative number")
+                continue
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(float(cost)) or float(cost) < 0.0:
+                errors.append(f"decision-state.json: research_moves['{move_id}'].cost must be a non-negative number")
+                continue
+            if "time_cost" in move and move.get("time_cost") is not None:
+                raw_tc = move.get("time_cost")
+                if isinstance(raw_tc, bool) or not isinstance(raw_tc, (int, float)) or not math.isfinite(float(raw_tc)) or float(raw_tc) < 0.0:
+                    errors.append(f"decision-state.json: research_moves['{move_id}'].time_cost must be a non-negative number")
+                    continue
+                time_cost = float(raw_tc)
+            else:
+                t_val = float(move.get("time", 0.0) or 0.0)
+                d_val = float(move.get("delay_rate", 0.0) or 0.0)
+                time_cost = t_val * d_val
+            kind = str(move.get("kind") or "desk").strip().lower()
+            if kind not in {"desk", "external"}:
+                errors.append(f"decision-state.json: research_moves['{move_id}'].kind must be 'desk' or 'external'")
+                continue
+            nv = float(evsi) - float(cost) - time_cost
+            evaluated_moves.append(
+                {
+                    "id": move_id,
+                    "kind": kind,
+                    "evsi": round(float(evsi), 6),
+                    "cost": round(float(cost), 6),
+                    "time_cost": round(time_cost, 6),
+                    "net_value": round(nv, 6),
+                }
+            )
+
+    desk_moves = [m for m in evaluated_moves if m["kind"] == "desk"]
+    sup_desk_nv = max((float(m["net_value"]) for m in desk_moves), default=0.0)
+    best_desk_move = (
+        max(desk_moves, key=lambda m: float(m["net_value"]))["id"]
+        if desk_moves
+        else None
+    )
+
+    # 5. Registry provenance & calibration + rubric & strict lexicographic gate
+    sources = safe_read_jsonl(survey_dir / "sources.jsonl")
+    evidence = safe_read_jsonl(survey_dir / "evidence.jsonl")
+    claims = safe_read_jsonl(survey_dir / "claims.jsonl")
+    provenance = compute_provenance_metrics(sources, evidence)
+    calibration = compute_claim_calibration(claims)
+
+    if "max_provenance_share" in raw and raw.get("max_provenance_share") is not None:
+        raw_cap = raw.get("max_provenance_share")
+        if isinstance(raw_cap, bool) or not isinstance(raw_cap, (int, float)) or not (0.0 < float(raw_cap) <= 1.0):
+            errors.append("decision-state.json: max_provenance_share must be in (0.0, 1.0]")
+        elif sources and float(provenance["max_source_group_share"]) > float(raw_cap) + 1e-12:
+            errors.append(
+                f"decision-state.json: max_source_group_share ({provenance['max_source_group_share']}) exceeds max_provenance_share ({raw_cap})"
+            )
+
+    label = labels(language)
+    index_path = survey_dir / "index.md"
+    index_text = index_path.read_text(encoding="utf-8") if index_path.exists() else ""
+    report_score = parse_report_score(index_text, str(label["report_quality_heading"])) if index_text else None
+    calibrated_pass_score, calibration_basis = resolve_calibrated_pass_score(survey_dir, mode, errors)
+
+    rounds = detect_rounds(survey_dir)
+    latest_decision: str | None = None
+    if rounds:
+        latest_decision_path = decision_artifact_path(survey_dir, rounds[-1], mode)
+        latest_decision = parse_evolver_decision(latest_decision_path, label)
+        # Cross-validate decision-state.json against index.md and latest round gate
+        if index_text and len(residuals) == len(RESIDUAL_KEYS):
+            idx_res_body = section_body(index_text, str(label["index_headings"][10])) or ""
+            idx_residuals = parse_residual_vector(idx_res_body)
+            if len(idx_residuals) == len(RESIDUAL_KEYS) and idx_residuals != residuals:
+                errors.append(
+                    "decision-state.json: residuals disagree with index.md Residual Gate"
+                )
+            idx_hc_body = section_body(index_text, str(label["index_headings"][11])) or ""
+            if idx_hc_body:
+                idx_hc_yes = body_has_yes_any(idx_hc_body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+                idx_hc_no = body_has_no_any(idx_hc_body, HARD_CONSTRAINTS_SATISFIED_LABELS)
+                if (hard_constraints_pass and idx_hc_no) or ((not hard_constraints_pass) and idx_hc_yes):
+                    errors.append(
+                        "decision-state.json: hard_constraints feasibility disagrees with index.md Hard Constraint Gate"
+                    )
+        if latest_decision_path.exists() and len(residuals) == len(RESIDUAL_KEYS):
+            dec_text = latest_decision_path.read_text(encoding="utf-8")
+            gate_heading = (
+                str(label["quick_round_headings"][-2])
+                if mode == "quick" and latest_decision_path.name.endswith("-round.md")
+                else str(label["evolver_headings"][4])
+            )
+            gate_body = section_body(dec_text, gate_heading) or ""
+            if gate_body:
+                round_residuals = parse_residual_vector(gate_body)
+                if len(round_residuals) == len(RESIDUAL_KEYS) and round_residuals != residuals:
+                    errors.append(
+                        f"decision-state.json: residuals disagree with {latest_decision_path.name}"
+                    )
+                if desk_moves:
+                    voi_yes = body_has_yes_any(gate_body, VOI_GREATER_THAN_COST_LABELS)
+                    voi_no = body_has_no_any(gate_body, VOI_GREATER_THAN_COST_LABELS)
+                    if sup_desk_nv > 1e-12 and voi_no:
+                        errors.append(
+                            f"decision-state.json: sup_desk_nv={sup_desk_nv:.4f} > 0 contradicts '{latest_decision_path.name}' stating 'VOI greater than cost: no'"
+                        )
+                    elif sup_desk_nv <= 1e-12 and voi_yes:
+                        errors.append(
+                            f"decision-state.json: sup_desk_nv={sup_desk_nv:.4f} <= 0 contradicts '{latest_decision_path.name}' stating 'VOI greater than cost: yes'"
+                        )
+                    if latest_decision == "Final" and sup_desk_nv > 1e-12:
+                        errors.append(
+                            f"decision-state.json: Decision cannot be Final while positive net-value desk move '{best_desk_move}' remains (NV={sup_desk_nv:.4f} > 0)"
+                        )
+
+    tier_1 = hard_constraints_pass
+    tier_2 = (
+        len(residuals) == len(RESIDUAL_KEYS)
+        and not any_residual_at_3
+        and max_residual <= tau
+        and residuals.get("r_q", 3) <= 1
+        and (latest_decision != "Final" or max_desk_residual <= tau_desk)
+    )
+    tier_3 = sup_desk_nv <= 1e-12
+    tier_4 = report_score is not None and report_score >= calibrated_pass_score
+
+    first_blocking_tier: str | None = None
+    for tier_name, tier_ok in (
+        ("tier_1_hard_constraints", tier_1),
+        ("tier_2_residual_ceiling", tier_2),
+        ("tier_3_stopping_net_value", tier_3),
+        ("tier_4_calibrated_rubric", tier_4),
+    ):
+        if not tier_ok:
+            first_blocking_tier = tier_name
+            break
+
+    if final and first_blocking_tier is not None:
+        errors.append(
+            f"decision-state.json: lexicographic final gate blocked at {first_blocking_tier}"
+        )
+
+    summary: dict[str, object] = {
+        "mode": mode,
+        "actions": actions,
+        "feasible_actions": feasible_actions,
+        "blocking_hard_constraints": blocking_global_hc,
+        "hard_constraints_pass": hard_constraints_pass,
+        "residuals": residuals,
+        "desk_residual_keys": desk_keys,
+        "max_residual": max_residual,
+        "max_desk_residual": max_desk_residual,
+        "any_residual_at_3": any_residual_at_3,
+        "phi": phi,
+        "phi_weight_sensitivity": phi_bounds,
+        "decision_metrics": decision_metrics,
+        "research_moves": evaluated_moves,
+        "sup_desk_net_value": round(sup_desk_nv, 6),
+        "best_desk_move": best_desk_move,
+        "provenance": provenance,
+        "claim_calibration": calibration,
+        "latest_decision": latest_decision,
+        "report_score": report_score,
+        "calibrated_pass_score": calibrated_pass_score,
+        "calibration_basis": calibration_basis,
+        "lexicographic_gate": {
+            "tier_1_hard_constraints": tier_1,
+            "tier_2_residual_ceiling": tier_2,
+            "tier_3_stopping_net_value": tier_3,
+            "tier_4_calibrated_rubric": tier_4,
+            "first_blocking_tier": first_blocking_tier,
+            "final_ready": first_blocking_tier is None,
+        },
+    }
+    return summary, errors
+
+
+def compute_state_command(args: argparse.Namespace) -> None:
+    survey_dir = Path(args.survey_dir).expanduser().resolve()
+    if not survey_dir.exists():
+        print(f"ERROR: survey directory does not exist: {survey_dir}", file=sys.stderr)
+        raise SystemExit(2)
+    language = read_language(survey_dir, getattr(args, "language", None))
+    mode = read_mode(survey_dir, getattr(args, "mode", None))
+    summary, errors = evaluate_decision_state(survey_dir, mode, language, final=False)
+    if getattr(args, "json", False):
+        payload = dict(summary)
+        payload["errors"] = errors
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        if summary:
+            print(f"Super Survey decision state: {survey_dir} ({mode})")
+            print(f"- Feasible actions F(C): {', '.join(summary['feasible_actions']) or 'none'} (hard_constraints_pass={summary['hard_constraints_pass']})")
+            print(
+                f"- Residuals: max={summary['max_residual']}, max_desk={summary['max_desk_residual']}, "
+                f"Phi={summary['phi']}, sensitivity={summary['phi_weight_sensitivity']}"
+            )
+            metrics = summary.get("decision_metrics") or {}
+            if isinstance(metrics, dict) and metrics:
+                if "bayes_optimal_action" in metrics:
+                    print(f"- Bayes optimal action: {metrics['bayes_optimal_action']} (EVPI={metrics['evpi']})")
+                if "minimax_regret_action" in metrics:
+                    print(f"- Minimax regret action: {metrics['minimax_regret_action']}")
+                if "maximin_robust_action" in metrics:
+                    print(f"- Maximin robust action: {metrics['maximin_robust_action']}")
+                if "sycophancy_regret" in metrics:
+                    print(f"- Sycophancy regret Delta_syc: {metrics['sycophancy_regret']}")
+            print(
+                f"- Stopping net value: sup_desk_NV={summary['sup_desk_net_value']} "
+                f"(best_desk_move={summary['best_desk_move'] or 'none'})"
+            )
+            prov = summary["provenance"]
+            if isinstance(prov, dict):
+                print(
+                    f"- Provenance clusters: {prov['independent_group_count']}/{prov['source_count']} "
+                    f"(max_share={prov['max_source_group_share']}, entropy={prov['source_shannon_entropy']})"
+                )
+            cal = summary["claim_calibration"]
+            if isinstance(cal, dict) and cal.get("evaluated_claims"):
+                print(
+                    f"- Calibration ({cal['evaluated_claims']} resolved claims): "
+                    f"Brier={cal['brier_score']}, ECE={cal['ece']}, LogScore={cal['log_score']}"
+                )
+            lex = summary["lexicographic_gate"]
+            if isinstance(lex, dict):
+                print(
+                    f"- Lexicographic gate: T1_hard={lex['tier_1_hard_constraints']}, "
+                    f"T2_residual={lex['tier_2_residual_ceiling']}, "
+                    f"T3_stopping_nv={lex['tier_3_stopping_net_value']}, "
+                    f"T4_rubric={lex['tier_4_calibrated_rubric']} "
+                    f"(blocking={lex['first_blocking_tier'] or 'none'})"
+                )
+        if errors:
+            print("Super Survey compute-state validation failed:")
+            for err in errors:
+                print(f"- {err}")
+    if errors:
+        raise SystemExit(1)
+
+
 def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
     survey_dir = Path(args.survey_dir).expanduser().resolve()
     errors: list[str] = []
@@ -4407,6 +5498,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
     label = labels(language)
     schema_version = report_schema_version(survey_dir)
     warnings.extend(metadata_warnings(survey_dir))
+    resolve_calibrated_pass_score(survey_dir, mode, errors)
     validate_mode_policy(errors, warnings, survey_dir, mode, label, final=final)
 
     brief_path = survey_dir / "00-brief.md"
@@ -4441,6 +5533,15 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             effective_framework_dimensions,
         )
     errors.extend(validate_evidence_registry(survey_dir, mode))
+    if mode == "deep":
+        prov_stats = compute_provenance_metrics(
+            safe_read_jsonl(survey_dir / "sources.jsonl"),
+            safe_read_jsonl(survey_dir / "evidence.jsonl"),
+        )
+        if int(prov_stats["source_count"]) >= int(MODE_CONFIG["deep"]["min_sources"]) and float(prov_stats["evidence_max_group_share"]) > 0.75:
+            warnings.append(
+                f"anti-narrative provenance warning: {prov_stats['evidence_max_group_share']:.0%} of evidence items come from a single source_group cluster"
+            )
 
     rounds = detect_rounds(survey_dir)
     if not rounds:
@@ -4513,6 +5614,11 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
     if rounds:
         latest_evolver_path = decision_artifact_path(survey_dir, rounds[-1], mode)
         validate_evolver_gate(errors, warnings, latest_evolver_path, label, final=final)
+        if final and schema_version >= REPORT_SCHEMA_VERSION:
+            validate_index_evolver_gate_parity(errors, index_path, latest_evolver_path, mode, label)
+    if decision_state_path(survey_dir).exists():
+        _state_summary, state_errors = evaluate_decision_state(survey_dir, mode, language, final=final)
+        errors.extend(state_errors)
 
     if errors:
         label_text = "final check" if final else "check"
@@ -4609,6 +5715,7 @@ def validate_finalization_readiness(
             f"(current: {decision_note})"
         )
     validate_index_residual_and_hard_gates(errors, survey_dir / "index.md", label, final=True)
+    validate_index_evolver_gate_parity(errors, survey_dir / "index.md", latest_decision_path, mode, label)
     if mode == "quick":
         validate_quick_round_stopping_gate(
             errors,
@@ -4623,6 +5730,14 @@ def validate_finalization_readiness(
             label,
             final=True,
         )
+    if decision_state_path(survey_dir).exists():
+        _state_summary, state_errors = evaluate_decision_state(
+            survey_dir,
+            mode,
+            language_from_label(label),
+            final=False,
+        )
+        errors.extend(state_errors)
 
 
 def finalize_report(args: argparse.Namespace) -> None:
@@ -4775,7 +5890,14 @@ def main() -> None:
     p_validate.add_argument("--mode", choices=MODES)
     p_validate.set_defaults(func=validate_evidence_command)
 
-    p_upgrade = sub.add_parser("upgrade-report", help="append missing v2 report sections")
+    p_state = sub.add_parser("compute-state", help="deterministically compute and verify decision-state.json, provenance, calibration, and lexicographic gates")
+    p_state.add_argument("survey_dir")
+    p_state.add_argument("--language", choices=LANGUAGES)
+    p_state.add_argument("--mode", choices=MODES)
+    p_state.add_argument("--json", action="store_true", help="emit machine-readable JSON summary")
+    p_state.set_defaults(func=compute_state_command)
+
+    p_upgrade = sub.add_parser("upgrade-report", help="append missing v4 report and index sections")
     p_upgrade.add_argument("survey_dir")
     p_upgrade.add_argument("--language", choices=LANGUAGES)
     p_upgrade.set_defaults(func=upgrade_report)

@@ -121,7 +121,7 @@ Use these tools when a conclusion may drive spending, investment, adoption, arch
 
 ### Decision Optimization Contract
 
-The contract turns an open-ended prompt into an explicit optimization problem before evidence collection starts. Record it in `00-brief.md`:
+The contract turns an open-ended prompt into an explicit Bayesian / robust constrained decision problem before evidence collection starts. Formally, over world states $\theta \in \Theta$, posterior belief $\pi_t(\theta)$ (or imprecise credible set $\mathcal{P}(E_t)$), candidate actions $a \in \mathcal{A}$, and non-compensatory feasible set $F(C) = \{a \in \mathcal{A} : h_k(a, C) = 1\ \forall k\}$, the survey seeks $a^* \in \arg\max_{a \in F(C)} \min_{\pi \in \mathcal{P}(E_t)} \mathbb{E}_\pi[U(a, \theta)]$ subject to tail-risk constraint $\mathrm{CVaR}_\alpha(L(a, \theta)) \le \bar{R}$ (or scenario–action Minimax Regret), minimizing **Sycophancy Regret** $\Delta_{\mathrm{syc}} = U^*(a^*) - U^*(a_{\mathrm{fit}}) \ge 0$ relative to any prompt-pleasing action $a_{\mathrm{fit}}$. Record it in `00-brief.md`:
 
 - Original question: preserve the user's real question.
 - Reconstructed objective function: what the survey is trying to optimize.
@@ -174,27 +174,27 @@ If implied expectations are aggressive, the report should show what evidence wou
 
 ### Implied Expectation Reverse-Check
 
-Use this when the decision has a visible price, cost, adoption level, user demand signal, dependency commitment, architecture choice, or strategic path. Work backward:
+Use this when the decision has a visible price, cost, adoption level, user demand signal, dependency commitment, architecture choice, or strategic path. Treat expectation inversion as an **ill-posed (underdetermined) inverse problem** rather than naive two-variable point algebra: given a forward valuation/outcome model $\mathcal{G}(\vartheta)$ (accounting for cash flows, dilution/buybacks, discount rates, maintenance/switching costs, or terminal assumptions) and tolerance $\delta$, solve for the **implied feasible parameter set** $\Theta_{\mathrm{imp}}(P_0, \delta) = \{\vartheta \in \Theta_{\mathrm{econ}} : |\mathcal{G}(\vartheta) - P_0| \le \delta\}$ and compare that set against historical base-rate quantiles. Work backward:
 
-1. What does the current action, price, or choice imply about the future?
-2. Which implied assumptions are strongest, weakest, or most fragile?
+1. What implied parameter set $\Theta_{\mathrm{imp}}$ must hold simultaneously for the current action, price, or choice to break even?
+2. Which implied parameters lie in the extreme optimistic tail of empirical base rates?
 3. What minimum direct evidence would need to exist for those assumptions to be reasonable?
 4. Which assumptions are only narratives, analogies, or extrapolations?
 
-The reverse-check is domain-generic. In product research it may reveal aggressive retention or distribution assumptions. In technical research it may reveal hidden reliability or maintenance assumptions. In open-source research it may reveal assumptions about maintainer health or ecosystem stability. In diligence research it may reveal growth, margin, policy, or opportunity-cost assumptions.
+The reverse-check is domain-generic. In product research it may reveal aggressive retention or distribution assumptions. In technical research it may reveal hidden reliability or maintenance assumptions. In open-source research it may reveal assumptions about maintainer health or ecosystem stability. In diligence research it may reveal growth, margin, dilution, discount-rate, or opportunity-cost assumptions.
 
 ### Anti-Narrative Regularizers
 
-Regularization means reducing overfit. In research, overfit often comes from a compelling story rather than too many model parameters. Add a small explicit "penalty" against:
+Regularization means bounding provenance concentration and penalizing ungrounded consensus narratives. Concretely, group sources into independent provenance clusters $g \in \{1,\dots,G\}$ (`source_group` in `sources.jsonl`) with share $p_g$, guard against single-cluster dominance ($\max_g p_g \le \beta$, high provenance Shannon entropy $H(p) = -\sum_g p_g \ln p_g$), and add an explicit penalty against:
 
 - the user's preferred answer
 - recent market or community excitement
-- one charismatic source or founder narrative
+- one charismatic source, founder narrative, or syndicated repost cluster (`source_group`)
 - a technically elegant but operationally fragile solution
 - a consensus story with thin direct evidence
 - a convenient conclusion that makes the round easier to stop
 
-Use the regularizer in `NN-redteam.md`, `NN-synthesis.md`, and `NN-evolver.md`: name the narrative, state why it is attractive, state what evidence would keep it valid, and state what would make it misleading.
+Use the regularizer in `NN-redteam.md`, `NN-synthesis.md`, and `NN-evolver.md`: name the narrative, state why it is attractive, check provenance cluster concentration, state what evidence would keep it valid, and state what would make it misleading.
 
 ### Constraint-Specific Recommendations
 
@@ -211,68 +211,74 @@ This keeps the skill general: the same pattern applies to product bets, market e
 
 ### Scenario And Decision Tree
 
-Prefer conditional actions when facts remain uncertain:
+Structure uncertain choices as a formal **influence diagram / decision tree** with chance nodes (carrying posterior probabilities or credible intervals $[\underline{P}, \overline{P}]$), decision nodes ($a \in F(C)$), and utility/loss terminal nodes, solved via backward induction or **Minimax Regret** ($\min_{a \in F(C)} \max_{s \in \mathcal{S}} [L(a, s) - \min_{a' \in F(C)} L(a', s)]$):
 
 - If favorable assumptions hold, what action follows?
 - If neutral assumptions hold, what should be watched or delayed?
-- If adverse assumptions hold, what should be avoided, reduced, pivoted, or stopped?
+- If adverse assumptions hold, what bounds tail loss ($\mathrm{CVaR}_\alpha$) or minimizes worst-case regret?
 - If the user is already committed, what is the hold/reduce/exit path?
 - If the user is not yet committed, what is the wait/test/enter path?
 
-This keeps the output useful without collapsing uncertainty into one overconfident conclusion.
+This keeps the output useful without collapsing uncertainty into one overconfident conclusion, and directly connects branch switching thresholds to $\mathrm{EVSI}(d)$.
 
 ### Sensitivity And Counterfactuals
 
-Record this in `NN-synthesis.md` so the round shows which assumptions actually control the decision:
+Record both **global switching boundaries (decision-flip thresholds)** and **multi-variable interaction effects** (analogous to Sobol total-order indices, not merely one-at-a-time first-order tweaks) in `NN-synthesis.md` so the round shows which assumptions actually control the decision:
 
-| Key variable | Current assumption | If better | If worse | Evidence needed | Decision impact |
-|---|---|---|---|---|---|
+| Key variable / interaction | Current assumption | Flip threshold / boundary | If better | If worse | Evidence needed | Decision impact |
+|---|---|---|---|---|---|---|
 
-Good variables are decision-changing rather than decorative: price/cost, conversion, policy permission, data access, reliability, maintainer health, market timing, budget, user trust, or any custom variable that can flip the action. Counterfactuals should show what happens when the assumption is meaningfully better or worse, not merely restate optimism and risk.
+Good variables are decision-changing rather than decorative: price/cost, conversion, policy permission, data access, reliability, maintainer health, market timing, budget, user trust, or joint adverse shifts (e.g., slower growth *and* multiple compression) that can flip the optimal action across $F(C)$.
 
-Prefer variables that can change the conclusion. A long list of risks is weaker than one clear "most conclusion-changing variable" plus the evidence needed to move it.
+Prefer variables that can change the conclusion. A long list of risks is weaker than one clear "most conclusion-changing variable" plus its exact switching boundary and the evidence needed to move it.
 
 ### Bayesian Update Table
 
-For high-stakes decisions, track the hypothesis dynamically:
+For high-stakes decisions, update hypotheses using hierarchical source reliability, **provenance-clustered independent evidence** (collapsing syndicated reposts inside the same `source_group` into a single cluster likelihood ratio $\Lambda_g$), and either imprecise-prior credible intervals $[\underline{P}(H \mid E), \overline{P}(H \mid E)]$ (under $\varepsilon$-contaminated priors when base rates are sparse) or a 5-level ordinal log-odds discipline:
 
-| Hypothesis | Current Evidence Strength | Raises Confidence | Lowers Confidence | Falsifies |
+| Hypothesis | Prior Level / Interval | Independent Cluster Evidence & Bayes Factor ($\Lambda_g$) | Posterior Level / Interval | Calibration & Action Impact |
 |---|---|---|---|---|
 
-Use this in `NN-synthesis.md`, `NN-evolver.md`, or the final report appendix when the decision should be updated as new evidence arrives.
+Rules for calibrated belief updating:
+- **De-duplicate correlated reposts**: multiple articles repeating one press release or dataset belong to one `source_group` and count once; never multiply dependent likelihood ratios.
+- **Bounded diagnostic steps**: non-diagnostic background narrative ($\Lambda_g \approx 1$) moves belief by `0` steps; weak, moderate, and strong independent diagnostic clusters move a 5-level scale (`Very Low / Low / Medium / High / Very High`) by at most `0-1`, `±1`, and `±2` steps.
+- **Proper scoring calibration**: when quantitative `confidence_prob` ($p_c \in [0, 1]$) and `resolved_outcome` ($y_c \in \{0, 1\}$) are tracked in `claims.jsonl`, audit calibration via the strictly proper **Brier Score** ($\frac{1}{M}\sum (p_c - y_c)^2$) and **Expected Calibration Error (ECE)**, distinguishing factual truth, evidence support strength, and action usability.
 
 ### Residual-Driven Evidence Iteration
 
-Use residuals to decide what the next round should reduce. A round should not merely add sources or length; it should reduce a decision-critical gap.
+Use **ordinal**, EVPPI-anchored residuals to diagnose where further inquiry can change the optimal action. Formally, anchor each dimension $i$ to normalized Partial EVPI $\rho_i(x_t) = \mathrm{EVPPI}_i(\pi_t) / (U_{\max} - U_{\min})$, and enforce **mutually orthogonal component boundaries** to prevent double counting:
 
-Score these residuals from 0 to 3:
-
-| Residual | Meaning | High residual signal |
+| Residual | Orthogonal Scope | High residual signal |
 |---|---|---|
-| `r_q` | question residual | the report still answers the user's wording instead of the reconstructed objective |
-| `r_c` | constraint residual | budget, timeline, risk, responsibility, or user-specific constraints remain missing |
-| `r_e` | evidence residual | decision-critical claims lack direct evidence |
-| `r_h` | hypothesis residual | core assumptions remain untested |
-| `r_a` | adversarial residual | the strongest objection is not handled |
-| `r_s` | sensitivity residual | conclusion-changing variables or thresholds are unclear |
-| `r_j` | action residual | the reader still does not know what to do, watch, wait for, or revisit |
+| `r_q` | question framing & objective | answers user wording instead of $U^*$, risking positive sycophancy regret $\Delta_{\mathrm{syc}} > 0$ |
+| `r_c` | feasible-domain specification | constraints defining $F(C)$ (budget, legal, timeline, risk, user state) remain missing |
+| `r_e` | observable primary-fact gap (*excl. `r_h`*) | currently observable facts, filings, specs, or metrics lack direct primary verification |
+| `r_h` | structural / causal mechanism (*excl. `r_e`*) | causal mechanism or out-of-sample extrapolation remains uncertain even after current facts are verified |
+| `r_a` | external adversary / substitute (*excl. `r_s`*) | external competitor moves, substitutes, or counter-arguments remain unprobed |
+| `r_s` | internal switching boundary (*excl. `r_a`*) | parameter flip thresholds, interaction terms, or minimax-regret boundaries remain unmapped |
+| `r_j` | conditional policy specification | conditional action mapping over the influence diagram / decision tree remains vague |
 
-Use `0` for resolved, `1` for minor gaps, `2` for material but manageable gaps, and `3` for decision-level gaps. The next round should usually target the highest decision-relevant residual that can still be reduced by desk research.
+Because $r_i \in \{0, 1, 2, 3\}$ is **ordinal** (`0`: $\rho_i \approx 0$; `1`: minor; `2`: can flip $a^*$ or shift a branch threshold; `3`: blocking), gate admissibility uses non-compensatory max aggregation ($\max_i r_i \le \tau$). Any linear sum $\Phi = \sum w_i r_i$ is solely a monotone tie-breaking diagnostic index whose weight sensitivity $[\Phi_{\min}, \Phi_{\max}]$ should be checked (via `compute-state`), never a physical descent law. For multi-rater evaluation or benchmarks, aggregate ordinal scores via median and IQR and verify inter-rater reliability with ordinal Krippendorff's $\alpha$. Separate **desk-reducible residuals** ($r^{\mathrm{desk}}$) from **external/future residuals** ($r^{\mathrm{ext}}$); iteration is **non-monotone** when counterevidence exposes blind spots.
 
 ### VOI And Hard Constraints
 
-For each candidate next research move, compare expected information value with research cost:
+Define Expected Value of Perfect Information ($\mathrm{EVPI}$) and Expected Value of Sample Information ($\mathrm{EVSI}(d)$) for a candidate research move $d$ over feasible set $F(C)$:
+- $\mathrm{EVPI}(\pi_t) = \mathbb{E}_\theta[\max_{a \in F(C)} U(a, \theta)] - \max_{a \in F(C)} \mathbb{E}_\theta[U(a, \theta)]$
+- $\mathrm{EVSI}(d; \pi_t) = \mathbb{E}_{y \sim p(y \mid d)}[\max_{a \in F(C)} \mathbb{E}_{\theta \mid y} U(a, \theta)] - \max_{a \in F(C)} \mathbb{E}_\theta[U(a, \theta)]$
+- **Net Value**: $\mathrm{NV}(d; \pi_t) = \mathrm{EVSI}(d; \pi_t) - c(d) - \delta\, t(d)$, where $c(d)$ is direct cost and $\delta\, t(d)$ is decision-delay opportunity cost.
 
-- High VOI: the evidence could change the action, lower a major uncertainty, or correct a flawed judgment.
-- Low VOI: the evidence would mostly add color, repeat known facts, or require non-desk validation such as interviews, experiments, legal review, time, or implementation.
+Optimal stopping holds when $\sup_{d \in \mathcal{D}_{\mathrm{desk}}(x_t)} \mathrm{NV}(d; \pi_t) \le 0$ and hard constraints hold; $\max_i r_i \le \tau$ serves as an ordinal proxy for $\mathrm{EVPI}$, not an unrelated parallel rule. Across multiple rounds with dependencies and budgets, sequential inquiry is a finite-horizon Belief-State MDP (POMDP), so single-step greedy ranking is a **myopic heuristic**.
 
-Continue desk research when a residual at `3` remains and a concrete desk-research move has VOI greater than cost. Move toward final reporting when all decision-level residuals are below `3`, hard constraints are satisfied, and the next desk-research move has VOI below cost.
+Use the **three-exit stopping partition**:
+1. **Standard Convergence (`Final`)**: `max(r_i) <= 1`, `r_q <= 1`, hard constraints satisfied ($F(C)$ valid), and `VOI greater than cost: no` ($\sup_d \mathrm{NV}(d) \le 0$).
+2. **Bounded Conditional Termination (Conditional `Final` or `Kill`)**: desk Net Value is exhausted ($\sup_{d \in \mathcal{D}_{\mathrm{desk}}} \mathrm{NV}(d) \le 0$ and desk-reducible residuals `<= 1`), `r_q <= 1`, `max(r_i) < 3`, and hard constraints hold, while external/future aleatory residuals sit at `2` (prohibiting unconditional single-action advice and requiring a backward-induction decision tree + external validation channel; or `Kill` when a verified kill criterion terminates the path).
+3. **Continue Desk Iteration (`Keep / Narrow / Pivot`)**: any desk-reducible residual sits at `3`, or a desk-reducible gap (`>= 2`) has `VOI greater than cost: yes` ($\exists d \in \mathcal{D}_{\mathrm{desk}}: \mathrm{NV}(d) > 0$).
 
-Hard constraints are not point deductions. Legal, policy, budget, data-access, safety, responsibility, or user-specific constraints can block finalization even when the quality score is high. Soft residuals can be weighted by task risk; hard constraints must pass.
+Hard constraints are strictly non-compensatory feasible-set boundaries ($F(C)$), never soft point deductions. Final delivery follows a **strict lexicographic order**: `(1) Hard constraints pass > (2) Max residual <= tau > (3) Optimal-stopping Net Value <= 0 > (4) Calibratable rubric threshold (80 / 90 / 95 or calibrated override)`.
 
 ### Goodhart Check
 
-The score is a coarse observation of research quality, not the objective function. A report can score well on source count or structure while still failing if it optimizes the rubric rather than the decision. Use the residual vector and hard-constraint gate to keep scoring aligned with judgment quality.
+The rubric score is a calibratable proxy threshold, not the objective function. Because same-model self-scoring tends to underestimate residuals ($\hat{r}_i < r_i$), `survey_round.py` enforces deterministic cross-gate checks and optional structured `decision-state.json` verification (`compute-state`): contradictory gate statuses (`Hard constraints satisfied: yes` + `status: fail`, or `Residual gate status: pass` with a `3` residual) are rejected; `index.md` must match the latest round's residuals and hard-constraint status; `Final` is blocked when `VOI greater than cost: yes`, `sup_nv > 0`, or `r_q >= 2`; `r_e = 0` is blocked when `claims.jsonl` lacks any `supported` claim; and any residual `>= 2` caps its corresponding `Final Report Quality Gate` subscore at 80% (`16/20` or `12/15`).
 
 After choosing lenses, write an explicit research framework. The framework is the reader-visible method: it says which dimensions the survey covers, what each dimension is meant to answer, and where coverage is weak or intentionally out of scope.
 
@@ -347,7 +353,7 @@ Guidance:
 
 Evaluate critical claims separately so weak critical claims stay visible even when another claim is strong. Buyer clarity, data access, compliance, and willingness to pay often deserve separate evidence rows.
 
-The helper performs a lightweight support check for supported/partial claims: duplicate IDs, orphan links, missing linked evidence, and obvious claim-evidence mismatch are errors. This catches cases where a claim cites an unrelated evidence item. It does not replace human review of quote interpretation, source credibility, or nuanced inference.
+The helper performs a lightweight lexical support check (`claim_has_weak_support`) for supported/partial claims: duplicate IDs, duplicate canonical URLs, under-counted independent `source_group` clusters, orphan links, missing linked evidence, and obvious term/number claim-evidence mismatch are errors. **Explicit limitation**: `extract_support_terms` and `extract_numbers` are only surface lexical heuristics, not mathematical proofs of semantic entailment—a claim can share keywords while reversing polarity, or paraphrase legitimately without verbatim overlap. Supply optional `verbatim_quote` + `source_text` fields in `evidence.jsonl` for exact-substring verification and maintain human audit on decision-critical claims.
 
 Registry IDs are process references, not final-report citations. `C1`, `E1`, and similar IDs are useful inside `NN-research.md` and other working files, while final `report.md` uses source titles, Markdown links, footnotes, or an appendix reference list with URLs. A standalone report should be understandable without opening `claims.jsonl` or `evidence.jsonl`.
 
