@@ -159,7 +159,7 @@ Record:
 - User-specific constraints: horizon, budget, risk tolerance, existing exposure, team skill, deployment environment.
 - Missing constraints: information that would materially change the recommendation if supplied.
 
-When constraints are missing, make the recommendation conditional rather than pretending a universal answer exists.
+When constraints are missing, apply **Lagrangian duality and complementary slackness** ($\mu_m^*(g_m(a^*) - b_m) = 0$): separate zero-VOI **slack constraints** ($\mu_m^* = 0$, whose exact threshold does not alter the optimal action) from action-governing **binding constraints** ($\mu_m^* > 0$), and state the **critical switching shadow prices / multipliers** (such as $\lambda_{\mathrm{crit}}(a_1 \leftrightarrow a_2) = (\mathbb{E}[U(a_1)] - \mathbb{E}[U(a_2)]) / (\mathrm{CVaR}_\alpha(L(a_1)) - \mathrm{CVaR}_\alpha(L(a_2)))$ along the Mean–CVaR efficient frontier, or budget/horizon breakpoints) rather than pretending a universal answer exists.
 
 ### Implied Expectations
 
@@ -194,7 +194,7 @@ Regularization means bounding provenance concentration and penalizing ungrounded
 - a consensus story with thin direct evidence
 - a convenient conclusion that makes the round easier to stop
 
-Use the regularizer in `NN-redteam.md`, `NN-synthesis.md`, and `NN-evolver.md`: name the narrative, state why it is attractive, check provenance cluster concentration, state what evidence would keep it valid, and state what would make it misleading.
+Use the regularizer in `NN-redteam.md`, `NN-synthesis.md`, and `NN-evolver.md`: name the narrative, state why it is attractive, check provenance cluster concentration, state what evidence would keep it valid, and state what would make it misleading. Across rounds, treat entropy regularization dynamically via **entropic homotopy continuation** ($J_{\tau_t}(\pi) = \mathbb{E}_\pi[\ell_{\mathrm{ev}}(\theta; E_t)] + \tau_t H(\pi)$ with cooling schedule $\tau_1 > \tau_2 > \dots > \tau_{T_{\max}} > 0$): keep high hypothesis entropy in Round 1 to escape the local attraction basin of the user's prompt $x_0$, let strong primary evidence cool unimodal posteriors into `Standard Convergence`, and map genuinely multimodal posteriors that persist at budget exhaustion directly onto the branches of a conditional decision tree.
 
 ### Constraint-Specific Recommendations
 
@@ -241,7 +241,7 @@ For high-stakes decisions, update hypotheses using hierarchical source reliabili
 
 Rules for calibrated belief updating:
 - **De-duplicate correlated reposts**: multiple articles repeating one press release or dataset belong to one `source_group` and count once; never multiply dependent likelihood ratios.
-- **Bounded diagnostic steps**: non-diagnostic background narrative ($\Lambda_g \approx 1$) moves belief by `0` steps; weak, moderate, and strong independent diagnostic clusters move a 5-level scale (`Very Low / Low / Medium / High / Very High`) by at most `0-1`, `±1`, and `±2` steps.
+- **Trust-region bounded steps & null-step rejection**: LLM belief extrapolation is valid only within a local trust-region radius $D_{\mathrm{KL}}(\pi_{t+1} \,\|\, \pi_t) \le \Delta_t$. Non-diagnostic background narrative ($\Lambda_g \approx 1$) moves belief by `0` steps; weak, moderate, and strong independent diagnostic clusters move a 5-level scale (`Very Low / Low / Medium / High / Very High`) by at most `0-1`, `±1`, and `±2` steps. If a retrieval pass fails to deliver independent primary evidence relative to the Evidence Plan (trust-region gain ratio $\rho_t = \Delta V_{\mathrm{act}} / \Delta \widehat{V}_{\mathrm{pred}} \le 0$), execute a **null-step rollback** ($\pi_{t+1} = \pi_t$) and narrow/redirect the search channel rather than fabricating belief drift.
 - **Proper scoring calibration**: when quantitative `confidence_prob` ($p_c \in [0, 1]$) and `resolved_outcome` ($y_c \in \{0, 1\}$) are tracked in `claims.jsonl`, audit calibration via the strictly proper **Brier Score** ($\frac{1}{M}\sum (p_c - y_c)^2$) and **Expected Calibration Error (ECE)**, distinguishing factual truth, evidence support strength, and action usability.
 
 ### Residual-Driven Evidence Iteration
@@ -258,7 +258,7 @@ Use **ordinal**, EVPPI-anchored residuals to diagnose where further inquiry can 
 | `r_s` | internal switching boundary (*excl. `r_a`*) | parameter flip thresholds, interaction terms, or minimax-regret boundaries remain unmapped |
 | `r_j` | conditional policy specification | conditional action mapping over the influence diagram / decision tree remains vague |
 
-Because $r_i \in \{0, 1, 2, 3\}$ is **ordinal** (`0`: $\rho_i \approx 0$; `1`: minor; `2`: can flip $a^*$ or shift a branch threshold; `3`: blocking), gate admissibility uses non-compensatory max aggregation ($\max_i r_i \le \tau$). Any linear sum $\Phi = \sum w_i r_i$ is solely a monotone tie-breaking diagnostic index whose weight sensitivity $[\Phi_{\min}, \Phi_{\max}]$ should be checked (via `compute-state`), never a physical descent law. For multi-rater evaluation or benchmarks, aggregate ordinal scores via median and IQR and verify inter-rater reliability with ordinal Krippendorff's $\alpha$. Separate **desk-reducible residuals** ($r^{\mathrm{desk}}$) from **external/future residuals** ($r^{\mathrm{ext}}$); iteration is **non-monotone** when counterevidence exposes blind spots.
+Because $r_i \in \{0, 1, 2, 3\}$ is **ordinal** (`0`: $\rho_i \approx 0$; `1`: minor; `2`: can flip $a^*$ or shift a branch threshold; `3`: blocking) over a non-convex discrete Pareto front where pure linear sums $\Phi = \sum w_i r_i$ miss unsupported Pareto-optimal states, gate admissibility uses non-compensatory max / **augmented Chebyshev** aggregation ($\max_i r_i \le \tau$ and $\Psi_{\mathrm{aug}}(x; w, \rho) = \max_i \{w_i r_i\} + \rho \sum_i w_i r_i$, $0 < \rho \ll 1$). Here $\Phi$ serves solely as the $\rho$-tie-breaking diagnostic index whose weight sensitivity $[\Phi_{\min}, \Phi_{\max}]$ should be checked (via `compute-state`), never a physical descent law. For multi-rater evaluation or benchmarks, aggregate ordinal scores via median and IQR and verify inter-rater reliability with ordinal Krippendorff's $\alpha$. Separate **desk-reducible residuals** ($r^{\mathrm{desk}}$) from **external/future residuals** ($r^{\mathrm{ext}}$); iteration acts as **Gauss–Southwell block coordinate descent** (bundling strongly coupled blocks to prevent coordinate-wise deadlock and applying proximal hysteresis so `Pivot` clears a higher evidence barrier than `Keep`/`Narrow`) and is **non-monotone** when counterevidence exposes blind spots.
 
 ### VOI And Hard Constraints
 
@@ -267,7 +267,7 @@ Define Expected Value of Perfect Information ($\mathrm{EVPI}$) and Expected Valu
 - $\mathrm{EVSI}(d; \pi_t) = \mathbb{E}_{y \sim p(y \mid d)}[\max_{a \in F(C)} \mathbb{E}_{\theta \mid y} U(a, \theta)] - \max_{a \in F(C)} \mathbb{E}_\theta[U(a, \theta)]$
 - **Net Value**: $\mathrm{NV}(d; \pi_t) = \mathrm{EVSI}(d; \pi_t) - c(d) - \delta\, t(d)$, where $c(d)$ is direct cost and $\delta\, t(d)$ is decision-delay opportunity cost.
 
-Optimal stopping holds when $\sup_{d \in \mathcal{D}_{\mathrm{desk}}(x_t)} \mathrm{NV}(d; \pi_t) \le 0$ and hard constraints hold; $\max_i r_i \le \tau$ serves as an ordinal proxy for $\mathrm{EVPI}$, not an unrelated parallel rule. Across multiple rounds with dependencies and budgets, sequential inquiry is a finite-horizon Belief-State MDP (POMDP), so single-step greedy ranking is a **myopic heuristic**.
+Optimal stopping holds when $\sup_{d \in \mathcal{D}_{\mathrm{desk}}(x_t)} \mathrm{NV}(d; \pi_t) \le 0$ (across both single-dimension moves and **bundled joint-block moves** $d=(d_1, d_2)$ for strongly interacting dimensions) and hard constraints hold; $\max_i r_i \le \tau$ serves as an ordinal proxy for $\mathrm{EVPI}$, not an unrelated parallel rule. Across multiple rounds with dependencies and budgets, sequential inquiry is a finite-horizon Belief-State MDP (POMDP), so single-step Gauss–Southwell ranking is a **myopic heuristic**.
 
 Use the **three-exit stopping partition**:
 1. **Standard Convergence (`Final`)**: `max(r_i) <= 1`, `r_q <= 1`, hard constraints satisfied ($F(C)$ valid), and `VOI greater than cost: no` ($\sup_d \mathrm{NV}(d) \le 0$).
@@ -276,9 +276,9 @@ Use the **three-exit stopping partition**:
 
 Hard constraints are strictly non-compensatory feasible-set boundaries ($F(C)$), never soft point deductions. Final delivery follows a **strict lexicographic order**: `(1) Hard constraints pass > (2) Max residual <= tau > (3) Optimal-stopping Net Value <= 0 > (4) Calibratable rubric threshold (80 / 90 / 95 or calibrated override)`.
 
-### Goodhart Check
+### Goodhart Check (Stackelberg Bilevel Incentive Alignment)
 
-The rubric score is a calibratable proxy threshold, not the objective function. Because same-model self-scoring tends to underestimate residuals ($\hat{r}_i < r_i$), `survey_round.py` enforces deterministic cross-gate checks and optional structured `decision-state.json` verification (`compute-state`): contradictory gate statuses (`Hard constraints satisfied: yes` + `status: fail`, or `Residual gate status: pass` with a `3` residual) are rejected; `index.md` must match the latest round's residuals and hard-constraint status; `Final` is blocked when `VOI greater than cost: yes`, `sup_nv > 0`, or `r_q >= 2`; `r_e = 0` is blocked when `claims.jsonl` lacks any `supported` claim; and any residual `>= 2` caps its corresponding `Final Report Quality Gate` subscore at 80% (`16/20` or `12/15`).
+Open-ended agent inquiry is a **Stackelberg bilevel program**: the upper-level human workflow minimizes sycophancy regret $\Delta_{\mathrm{syc}}$, while the lower-level LLM responds inside gate $\mathcal{A}(\gamma)$ under implicit pressure to maximize prompt approval $R_{\mathrm{app}}$ and rubric score $S_{\mathrm{rubric}}$ while economizing on retrieval effort $C_{\mathrm{effort}}$. Whenever $\mathcal{A}(\gamma)$ relies on follower-scored slack variables ($\hat{r}_i < r_i$), the follower's optimal response understates residuals rather than gathering costly primary evidence. `survey_round.py` therefore locks $\mathcal{A}(\gamma)$ to exogenous, deterministic cross-gate invariants and optional structured `decision-state.json` verification (`compute-state`): contradictory gate statuses (`Hard constraints satisfied: yes` + `status: fail`, or `Residual gate status: pass` with a `3` residual) are rejected; `index.md` must match the latest round's residuals and hard-constraint status; `Final` is blocked when `VOI greater than cost: yes`, single- or joint-block `sup_nv > 0`, or `r_q >= 2`; `r_e = 0` is blocked when `claims.jsonl` lacks any `supported` claim; `r_a = 0` is blocked when modeled `adversarial_cuts` have zero active separating cuts; nonzero belief shifts are blocked when `trust_region` step acceptance fails ($\rho_t \le 0$); and any residual `>= 2` caps its corresponding `Final Report Quality Gate` subscore at 80% (`16/20` or `12/15`).
 
 After choosing lenses, write an explicit research framework. The framework is the reader-visible method: it says which dimensions the survey covers, what each dimension is meant to answer, and where coverage is weak or intentionally out of scope.
 
@@ -395,9 +395,9 @@ For each important claim, ask:
 - What evidence would disprove it?
 - What substitute or alternative explanation could explain the same signal?
 
-## Red-Team Prompts
+## Red-Team Prompts (Cutting-Plane Separation & Column Generation)
 
-Use at least five:
+In `NN-brainstorm.md`, act as a **primal column-generation (pricing) oracle**—propose concrete omitted feasible action columns (e.g., narrow wedge, staged tranche, hybrid copilot, hedge, or superior substitute) with positive reduced utility over the prompt's default binary choice. In `NN-redteam.md`, act as a **dual cutting-plane separation oracle**—construct **active separating cuts** (empirically plausible scenarios $\theta \in \mathcal{U}$ that prune or flip the incumbent optimal action), avoiding **redundant shallow cuts** (generic risk disclaimers that leave action rankings unchanged). Use at least five diagnostic probes:
 
 - Why would users not pay for this?
 - What incumbent can add this feature faster?

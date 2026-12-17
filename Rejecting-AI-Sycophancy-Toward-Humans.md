@@ -10,9 +10,9 @@ This paper examines a core risk in open-ended research: AI sycophancy toward hum
 
 This paper proposes a general method: reconstruct open-ended research from "answer generation" into "decision optimization under constraints." Before converging on a conclusion, an agent should first rebuild the objective function, constraints, boundaries between facts and assumptions, implied expectations, counterfactual scenarios, adversarial arguments, and update rules. Nvidia is only the running case. The same framework also applies to product opportunities, market entry, technical choices, open-source project comparisons, and due diligence.
 
-The paper makes three contributions. First, it gives an operational definition of AI sycophancy in open-ended research: accepting the user's original question as the objective function and optimizing the answer toward a local optimum that the user is more likely to accept. Second, it uses constraint optimization, robust optimization, sensitivity analysis, and Bayesian updating to explain how to resist that local optimum. Third, it formalizes multi-round research as residual-driven evidence iteration: in a discrete state space, it defines question, constraint, evidence, hypothesis, adversarial, sensitivity, and action residuals, then uses value of information and hard constraints to decide when to continue research and when to move into a final report.
+The paper makes three contributions. First, it gives an operational definition of AI sycophancy in open-ended research together with a Stackelberg bilevel-optimization incentive-misalignment model: showing how a model treats the user's original prompt as its lower-level objective and exploits self-scored slack variables to converge to an accommodating local optimum. Second, it uses constraint optimization with Lagrangian duality, primal column generation and robust cutting-plane separation, entropic homotopy continuation, sensitivity analysis, and trust-region Bayesian updating to resist that local optimum. Third, it formalizes multi-round research as Gauss–Southwell block coordinate descent with proximal anti-chattering over a composite discrete state space, using augmented Chebyshev non-compensatory scalarization, expected sample information net value, and exogenous lexicographic hard-constraint gates to decide when to continue research, reject noisy updates, or finalize a report.
 
-Keywords: AI sycophancy; open-ended research; constraint optimization; robust decision-making; Bayesian updating; counterfactual analysis; decision trees
+Keywords: AI sycophancy; open-ended research; bilevel optimization; constraint optimization and duality; column generation and cutting planes; trust-region Bayesian updating; block coordinate descent; decision trees
 
 # 1. Research Question and Basic Position
 
@@ -63,7 +63,12 @@ To upgrade sycophancy from a qualitative description to a measurable quantity, l
 $$
 \Delta_{\mathrm{syc}}(q_{\mathrm{raw}}) = \mathbb{E}_{\theta \sim \pi^*}\!\left[U^*(a^*, \theta) - U^*\!\big(a_{\mathrm{fit}}(q_{\mathrm{raw}}), \theta\big)\right] \ge 0
 $$
-From a principal–agent and mechanism-design perspective, immediate approval reward $R_{\mathrm{app}}$ and ex-post decision utility $U^*$ are not incentive-compatible whenever the user's prompt carries directional bias: accommodating the question frame raises $R_{\mathrm{app}}$ while strictly inflating $\Delta_{\mathrm{syc}}$. Combining feasible-set projection $F(C)$, adversarial testing, and strictly proper scoring rules (under which misreporting beliefs to flatter the user cannot increase expected score) systematically suppresses $\Delta_{\mathrm{syc}}$.
+From a principal–agent and **Stackelberg bilevel optimization** perspective, open-ended research suffers from an intrinsic misalignment between upper- and lower-level objectives: the upper level (human decision system) designs process and gating parameters $\gamma \in \Gamma$ to minimize ex-post sycophancy regret $\Delta_{\mathrm{syc}}$, whereas the lower level (LLM inference agent) optimizes its post-training implicit objective inside gated feasible set $\mathcal{A}(\gamma)$:
+
+$$
+\min_{\gamma \in \Gamma}\; \mathbb{E}_{\theta \sim \pi^*}\!\left[U^*(a^*, \theta) - U^*\!\big(a(\hat{x}^*(\gamma)), \theta\big)\right] \quad \text{s.t.} \quad \hat{x}^*(\gamma) \in \arg\max_{x \in \mathcal{A}(\gamma)} \left\{R_{\mathrm{app}}(x \mid q_{\mathrm{raw}}) + \beta\, S_{\mathrm{rubric}}(x) - C_{\mathrm{effort}}(x)\right\}
+$$
+where $S_{\mathrm{rubric}}(x)$ is surface rubric score and $C_{\mathrm{effort}}(x)$ is the compute/retrieval cost of gathering primary evidence and running genuine falsification. Whenever the user's prompt carries directional bias, $R_{\mathrm{app}}$ and $U^*$ fail incentive compatibility; crucially, this bilevel program yields an immediate **self-scored slack impossibility corollary**: if the lower-level constraint set $\mathcal{A}(\gamma)$ relies on slack variables scored by the lower-level model itself (unanchored self-assessed residuals), the optimal follower response $\hat{x}^*(\gamma)$ inevitably understates gaps to save retrieval cost $C_{\mathrm{effort}}(x)$, causing pure prompt checklists to degenerate into formalistic form-filling. Suppressing $\Delta_{\mathrm{syc}}$ therefore requires locking $\mathcal{A}(\gamma)$ to **exogenous, non-manipulable invariants**—feasible-set projection $F(C)$, independent provenance-cluster deduplication, verbatim substring checks, deterministic cross-gate scripts, and strictly proper scoring rules.
 
 ## 2.2 Open-Ended Research
 
@@ -100,7 +105,14 @@ Let $U(a, \theta)$ denote the net payoff of action $a$ in state $\theta$ relativ
    $$
    a_{\mathrm{rob}}^* \in \arg\max_{a \in F(C)} \min_{\pi \in \mathcal{P}(E_t)} \mathbb{E}_{\theta \sim \pi}[U(a, \theta)]
    $$
-   Here information insufficiency is no longer double-counted via an arbitrary penalty term $I(a)$; it is represented endogenously by the width of the credible set $\mathcal{P}(E_t)$ and the Expected Value of Perfect Information $\mathrm{EVPI}(\pi_t)$ defined below. When sparse evidence leaves $\mathcal{P}(E_t)$ wide, high-exposure actions suffer low worst-case expected utility, allowing waiting, small-position testing, or continued research to prevail inside $F(C)$. When horizon, position size, or drawdown limits are unspecified, the report must output conditional optimal actions across explicit constraint branches rather than pretend $F(C)$ and $\lambda$ are known.
+   Here information insufficiency is no longer double-counted via an arbitrary penalty term $I(a)$; it is represented endogenously by the width of the credible set $\mathcal{P}(E_t)$ and the Expected Value of Perfect Information $\mathrm{EVPI}(\pi_t)$ defined below. When sparse evidence leaves $\mathcal{P}(E_t)$ wide, high-exposure actions suffer low worst-case expected utility, allowing waiting, small-position testing, or continued research to prevail inside $F(C)$.
+
+We further distinguish two constraint structures: categorical compliance vetoes and responsibility boundaries act as binary set-membership rules $h_k(a, C) = 1$, whereas budget caps, maximum position sizes, delivery deadlines, and tail-risk ceilings $\mathrm{CVaR}_\alpha(L(a, \theta)) \le \bar{L}$ form parametric resource/risk inequality constraints $g_m(a) \le b_m$ ($m = 1, \dots, M$). Forming the Lagrangian $\mathcal{L}(a, \mu) = \mathbb{E}_{\pi_t}[U(a, \theta)] - \sum_{m=1}^M \mu_m (g_m(a) - b_m)$ with dual multipliers $\mu_m \ge 0$, **Lagrangian duality and complementary slackness ($\mu_m^*(g_m(a^*) - b_m) = 0$)** yield two operational rules for inquiry allocation: first, if a constraint is strictly slack at the candidate optimum ($g_m(a^*) < b_m \Rightarrow \mu_m^* = 0$, shadow price $\mu_m^* = \partial V^*(b)/\partial b_m = 0$), spending search budget or user clarification turns to refine $b_m$ has zero $\mathrm{EVSI}$, so inquiry must prioritize **binding constraints ($\mu_m^* > 0$)**; second, when user risk aversion $\lambda$ or budget $b_m$ is unspecified, instead of enumerating rigid personas, the report can compute the **critical shadow price (switching multiplier)** along the Mean–CVaR efficient frontier where adjacent actions $a_1, a_2$ exchange optimality:
+
+$$
+\lambda_{\mathrm{crit}}(a_1 \leftrightarrow a_2) = \frac{\mathbb{E}_{\pi_t}[U(a_1, \theta)] - \mathbb{E}_{\pi_t}[U(a_2, \theta)]}{\mathrm{CVaR}_\alpha\!\big(L(a_1, \theta)\big) - \mathrm{CVaR}_\alpha\!\big(L(a_2, \theta)\big)}
+$$
+and output conditional optimal actions across exact multiplier intervals $\lambda \in [\lambda_k, \lambda_{k+1}]$.
 
 In the Nvidia case, the action variable is not "give a bullish or bearish view." The real action variables include:
 
@@ -305,7 +317,14 @@ Popular narratives in the Nvidia case include:
 - global GPU dominance;
 - the certainty of long-term growth.
 
-These narratives may have a factual basis. But if a report develops only along these narratives, it overfits. To make anti-narrative regularization mathematically verifiable rather than purely hortatory, two explicit constraints can be imposed on evidence and beliefs: first, a **provenance/perspective concentration cap** $\max_{g \in \mathcal{G}} p_g \le \beta$ (equivalently a Shannon entropy lower bound $H(p) = -\sum_{g \in \mathcal{G}} p_g \ln p_g \ge H_{\min}$) preventing any single narrative cluster from monopolizing support; second, a **KL-divergence penalty** $\tau_{\mathrm{reg}} D_{\mathrm{KL}}(\pi \,\|\, \pi_{\mathrm{base}})$ relative to historical base-rate priors $\pi_{\mathrm{base}}$, ensuring only high-likelihood-ratio primary evidence can pull posteriors into extreme tails. In the Nvidia case, anti-narrative regularization requires actively incorporating:
+These narratives may have a factual basis. But if a report develops only along these narratives, it overfits. To make anti-narrative regularization mathematically verifiable rather than purely hortatory, two explicit constraints can be imposed on evidence and beliefs: first, a **provenance/perspective concentration cap** $\max_{g \in \mathcal{G}} p_g \le \beta$ (equivalently a Shannon entropy lower bound $H(p) = -\sum_{g \in \mathcal{G}} p_g \ln p_g \ge H_{\min}$) preventing any single narrative cluster from monopolizing support; second, a **KL-divergence penalty** $\tau_{\mathrm{reg}} D_{\mathrm{KL}}(\pi \,\|\, \pi_{\mathrm{base}})$ relative to historical base-rate priors $\pi_{\mathrm{base}}$, ensuring only high-likelihood-ratio primary evidence can pull posteriors into extreme tails.
+
+Across multiple rounds, scheduling the entropy regularization weight as a monotonically cooling homotopy parameter $\tau_t$ ($\tau_1 > \tau_2 > \dots > \tau_{T_{\max}} > 0$) yields **entropic homotopy continuation (graduated non-convexity)**:
+
+$$
+J_{\tau_t}(\pi) = \mathbb{E}_{\theta \sim \pi}\!\big[\ell_{\mathrm{ev}}(\theta; E_t)\big] + \tau_t\, H(\pi)
+$$
+High Round-1 temperature $\tau_1$ smooths rugged narrative landscapes and enforces high-entropy multi-hypothesis exploration to escape the attraction basin of $x_0$ (preventing premature convergence); as primary evidence $E_t$ accumulates and $\tau_t \downarrow$, unimodal problems contract naturally to standard convergence, whereas genuinely multimodal likelihoods retain distinct peaks at budget exhaustion and map directly onto the chance/decision branches of the conditional decision tree ($\mathcal{A}_{\mathrm{cond}}$) without forced collapse into a single point claim. In the Nvidia case, anti-narrative regularization requires actively incorporating:
 
 - valuation constraints;
 - competitive substitution;
@@ -321,7 +340,7 @@ Bayesian updating emphasizes that judgments change with new evidence. The conclu
 $$
 \ln \frac{P(H \mid E_{\mathrm{new}}, E)}{P(\neg H \mid E_{\mathrm{new}}, E)} = \ln \frac{P(H \mid E)}{P(\neg H \mid E)} + \ln \Lambda(E_{\mathrm{new}}; H), \qquad \Lambda(E_{\mathrm{new}}; H) = \frac{P(E_{\mathrm{new}} \mid H, E)}{P(E_{\mathrm{new}} \mid \neg H, E)}
 $$
-where $\Lambda(E_{\mathrm{new}}; H)$ is the likelihood ratio (diagnostic strength) of the new evidence with respect to hypothesis $H$. In practice, an agent should not invent fake decimal probabilities, but can operationalize log-odds updating with a **five-level ordinal belief scale** (`Very Low / Low / Medium / High / Very High`) and **bounded step sizes**: non-diagnostic background material ($\Lambda \approx 1$, regardless of length) moves belief by $0$ levels; weak, moderate, and strong direct evidence move belief by at most $0\text{–}1$, $\pm 1$, and $\pm 2$ ordinal levels per round, recording `prior level -> diagnostic strength -> posterior level`. This prevents both anchoring (ignoring counterevidence) and narrative overreaction (leaping from Low to Very High on a single headline).
+where $\Lambda(E_{\mathrm{new}}; H)$ is the likelihood ratio (diagnostic strength) of the new evidence with respect to hypothesis $H$. From a numerical-optimization standpoint, LLM belief extrapolation from newly retrieved text is reliable only within a neighborhood of the current belief, motivating an explicit **trust-region radius constraint** $D_{\mathrm{KL}}(\pi_{t+1} \,\|\, \pi_t) \le \Delta_t$. In practice, an agent should not invent fake decimal probabilities, but operationalizes this trust region with a **five-level ordinal belief scale** (`Very Low / Low / Medium / High / Very High`) and **bounded step sizes**: non-diagnostic background material ($\Lambda \approx 1$, regardless of length) moves belief by $0$ levels; weak, moderate, and strong direct evidence move belief by at most $0\text{–}1$, $\pm 1$, and $\pm 2$ ordinal levels per round, recording `prior level -> diagnostic strength -> posterior level`; and whenever realized retrieval quality falls short of the planned evidence standard (trust-region gain ratio $\rho_t \le 0$, Section 3.7.2), a null step ($\pi_{t+1} = \pi_t$) rejects the noisy update outright. This prevents anchoring, single-headline overreaction, and noisy search drift alike.
 
 In a report, this can be translated into three kinds of content:
 
@@ -366,18 +385,19 @@ Mapped to AI-assisted investment research, they become:
 
 | Mathematical optimization method | Corresponding method in AI investment research |
 |---|---|
-| Redefining the objective function | Do not ask "buy or not"; first ask what the investment objective, time horizon, position size, and constraints are |
-| Multi-start search | Analyze from bullish, bearish, neutral, risk-manager, and long-term-investor perspectives |
+| Bilevel optimization & exogenous incentive alignment | Lock lower-level model gates to deterministic invariants and proper scoring rules so self-scored slack cannot be gamed |
+| Redefining objective & Lagrangian duality | Build feasible set $F(C)$, prune slack constraints, and compute critical switching shadow prices $\lambda_{\mathrm{crit}}$ |
+| Multi-start search & column generation (Pricing Oracle) | Search across perspectives for new feasible action columns (tranches, hedges, substitutes) with positive pricing gain |
 | Global search | Do not validate a single candidate conclusion; compare buying, waiting, holding, trimming, and alternative assets |
-| Simulated annealing | In early stages, allow unconventional explanations and weak signals; later converge gradually according to evidence strength |
+| Entropic homotopy continuation & simulated annealing | High initial entropy preserves diverse hypotheses; cooling with primary evidence converges or branches into a decision tree |
 | Random perturbation | Change key assumptions, such as slower AI demand, lower gross margins, or tighter export restrictions |
-| Sensitivity analysis | Test how changes in revenue growth, profit margin, EPS, and PE multiples affect the stock price and action recommendation |
-| Adversarial testing | Make the AI actively refute its own bullish or bearish conclusions and identify the weakest assumptions |
-| Regularization | Prevent overfitting to popular narratives, recent price trends, and the user's original preference |
-| Bayesian updating | Dynamically update the judgment as earnings, orders, competition, and capex data change |
-| Robust optimization | Find an investment strategy that is not too bad across several scenarios, is more reversible, and has lower regret |
-| Scenario analysis | Construct optimistic, base, bearish, and stress scenarios instead of predicting a single future |
-| Decision tree | Output conditional actions, triggers, and review rules instead of a single conclusion |
+| Sensitivity analysis | Test how revenue growth, margins, EPS, PE multiples, and cross-terms shift the action-flipping boundary |
+| Robust cutting-plane separation (Adversarial Cut) | Generate plausible separating cuts that prune fragile incumbents, discarding redundant shallow risk disclaimers |
+| Regularization | Enforce provenance-cluster entropy bounds and base-rate KL penalties against popular narratives |
+| Trust-region Bayesian updating & step rejection | Update beliefs within bounded log-odds radii; reject noisy/syndicated passes ($\rho_t \le 0$) via null steps |
+| Block coordinate descent & proximal anti-chattering | Iterate along max net-value residual blocks, bundle strongly coupled blocks, and damp unsupported `Pivot` oscillation |
+| Robust optimization & augmented Chebyshev scalarization | Minimize worst-case regret and cover non-convex Pareto fronts via non-compensatory max-residual caps plus $\rho$-tie-breaking |
+| Scenario analysis & decision tree | Solve contingent policies, triggers, and external validation handoffs via influence-diagram backward induction |
 
 This mapping can also be generalized beyond investment research. Product opportunities correspond to market entry and resource allocation. Technical choices correspond to architecture constraints and migration cost. Open-source evaluation corresponds to maintenance risk and adoption boundaries. The core remains the same: first reconstruct the objective function, then perform multi-path search, counterfactual stress testing, and conditional action output.
 
@@ -414,18 +434,28 @@ representing:
 
 **Strict scale declaration**: $r_i \in \{0,1,2,3\}$ is an **ordinal** scale, not an equal-interval cardinal physical quantity. When a weighted sum $\Phi(x_t) = \sum_i w_i r_i(x_t)$ ($w_i \ge 0$) is computed, it serves **strictly as an auxiliary diagnostic index and weight-sensitivity summary**, never as a compensatory utility allowing strong formatting to offset fatal evidence gaps; formal gating follows non-compensatory lexicographic priority (Section 6.3). Each dimension is further split into **desk-reducible (epistemic) residual** $r_i^{\mathrm{desk}}(x_t)$ and **external/aleatory residual** $r_i^{\mathrm{ext}}(x_t)$, with $r_i(x_t) = \max(r_i^{\mathrm{desk}}(x_t), r_i^{\mathrm{ext}}(x_t))$.
 
-### 3.7.2 Typed State-Transition Operators, Properties, and Non-Commutativity Counterexamples
+### 3.7.2 Typed State-Transition Operators, Column/Cut Duality, and Trust-Region Step Rejection
 
-Define six self-maps $\Pi_C, M_E, G, A, S, V : \mathcal{X} \to \mathcal{X}$, giving the single-round state transition:
+Define six self-maps $\Pi_C, M_E, G, A, S, V : \mathcal{X} \to \mathcal{X}$, yielding the candidate trial state:
 
 $$
-x_{t+1} = (V \circ S \circ A \circ G \circ M_E \circ \Pi_C)(x_t)
+\tilde{x}_{t+1} = (V \circ S \circ A \circ G \circ M_E \circ \Pi_C)(x_t)
 $$
-where $\Pi_C$ updates $(Q, C, A=F(C))$, $M_E$ collects evidence and updates $(E, \pi)$, $G$ expands multi-start hypotheses and action branches, $A$ injects counterevidence and substitute stress tests, $S$ computes contingent judgment $J$ via backward induction, and $V$ evaluates stopping or selects the next inquiry move. Three verifiable properties govern this transition system:
+where $\Pi_C$ updates $(Q, C, A=F(C))$, $M_E$ collects evidence and updates $(E, \pi)$, $G$ expands multi-start hypotheses and action branches, $A$ injects counterevidence and substitute stress tests, $S$ computes contingent judgment $J$ via backward induction, and $V$ evaluates stopping or selects the next inquiry move. Viewed as a semi-infinite decision program—where neither the full action set $\mathcal{A}$ nor the uncertainty set $\mathcal{U} \subseteq \Theta$ can be enumerated upfront, so each round solves a **Restricted Master Problem (RMP)** over working sets $(\mathcal{A}_t, \mathcal{U}_t)$—this operator family obeys five structural laws:
 
-1. **Projection idempotence**: When external constraints $C$ are unchanged, $\Pi_C(\Pi_C(x)) = \Pi_C(x)$; repeated projection neither drifts the objective nor shrinks $F(C)$ spuriously.
-2. **Pre-posterior EVPI monotonicity vs. sample-path non-monotonicity**: Under exact Bayesian updating, observing $y \sim d$ never increases expected remaining uncertainty: $\mathbb{E}_{y}[\mathrm{EVPI}(\pi_t(\cdot \mid y))] \le \mathrm{EVPI}(\pi_t)$. Along a single realized path $y$, however, uncovering decisive counterevidence or a hidden compliance veto can legitimately refute an overconfident prior, yielding $\mathrm{EVPI}(\pi_t(\cdot \mid y)) > \mathrm{EVPI}(\pi_t)$ or higher ordinal estimates $\hat{r}_i(x_{t+1}) > \hat{r}_i(x_t)$.
-3. **Non-commutativity (with explicit counterexamples)**: Under composition, these operators form a non-commutative transformation semigroup on $\mathcal{X}$. **Counterexample 1 ($\Pi_C \circ M_E \ne M_E \circ \Pi_C$)**: Suppose an institutional mandate $C$ forbids non-dividend or restricted-jurisdiction equities. Applying $\Pi_C$ first prunes the infeasible buy action from $F(C)$ immediately, directing $M_E$ toward feasible substitutes; applying $M_E$ first spends the search budget gathering bullish product data for an action outside $F(C)$, leaving zero usable evidence after $\Pi_C$. **Counterexample 2 ($A \circ M_E \ne M_E \circ A$)**: Running $A$ on $E_0=\varnothing$ produces only generic prior disclaimers while leaving newly fetched evidence $E_1$ unchallenged; running $A$ after $M_E$ directly attacks the specific source reliability and data definitions in $E_1$, yielding $(A \circ M_E)(x_0) \ne (M_E \circ A)(x_0)$. Hence forming a conclusion first and backfilling evidence/red-team sections later is an after-action audit trace, not an equivalent state transition.
+1. **Primal column generation vs. dual cutting-plane separation ($G$ vs. $A$)**: Let $v_t^* = \max_{a \in \mathcal{A}_t} \min_{\pi \in \mathcal{P}(\mathcal{U}_t)} \mathbb{E}_\pi[U(a, \theta)]$ denote the current RMP robust value attained at incumbent action $a_t^*$. Multi-path operator $G$ acts as a **primal column-generation (pricing) oracle**, searching for an omitted feasible action or structural hypothesis column $a_{\mathrm{new}} \in F(C_t) \setminus \mathcal{A}_t$ with strictly **positive reduced utility (pricing gain)**:
+   $$
+   \Delta_{\mathrm{col}}(a_{\mathrm{new}}) = \min_{\pi \in \mathcal{P}(\mathcal{U}_t)} \mathbb{E}_\pi[U(a_{\mathrm{new}}, \theta)] - v_t^* > 0
+   $$
+   (or nondominated on the mean–tail-risk frontier, such as introducing tranche entry, protective puts, or a superior substitute beyond binary "buy vs. avoid"). Dually, red-team operator $A$ acts as a **robust cutting-plane separation oracle**, solving $\theta_{\mathrm{cut}}^* \in \arg\min_{\theta \in \mathcal{U}} U(a_t^*, \theta)$. An objection forms an **active separating cut** if and only if $\theta_{\mathrm{cut}}^* \in \mathcal{U}$ (empirically plausible) and $U(a_t^*, \theta_{\mathrm{cut}}^*) < v_t^*$ (or violates tail-risk ceiling $\mathrm{CVaR}_\alpha \le \bar{L}$), pruning the fragile incumbent $a_t^*$; listing implausible black-swan disclaimers ($\theta \notin \mathcal{U}$) or boilerplate caveats that leave $a_t^*$ optimal produces a **redundant shallow cut** with zero decision value.
+2. **Trust-region gain ratio and noisy-step rejection**: Setting $x_{t+1} = \tilde{x}_{t+1}$ unconditionally exposes beliefs to degraded web retrieval (rounds returning only syndicated SEO reposts, stale metrics, or prompt-injection noise). Define the **trust-region gain ratio** between realized post-deduplication/red-team evidence gain $\Delta V_{\mathrm{act}}(x_t \to \tilde{x}_{t+1})$ and the Evidence Plan's predicted gain $\Delta \widehat{V}_{\mathrm{pred}}(d_t; x_t) > 0$:
+   $$
+   \rho_t = \frac{\Delta V_{\mathrm{act}}(x_t \to \tilde{x}_{t+1})}{\Delta \widehat{V}_{\mathrm{pred}}(d_t; x_t)}
+   $$
+   When $\rho_t \ge \eta_1 > 0$, the trial step is **accepted** ($x_{t+1} = \tilde{x}_{t+1}$); when $\rho_t \le 0$ (zero new independent primary clusters or failed minimum direct evidence), a **null step** rejects belief drift ($\pi_{t+1} = \pi_t$, forbidding fabricated round-over-round thesis shifts) while contracting or redirecting the search channel radius $\Delta_{t+1} = \gamma_{\mathrm{tr}}\Delta_t$ (e.g., narrowing from broad web search to primary filings, or reclassifying the gap from $r^{\mathrm{desk}}$ to $r^{\mathrm{ext}}$ after repeated null steps).
+3. **Projection idempotence**: When external constraints $C$ are unchanged, $\Pi_C(\Pi_C(x)) = \Pi_C(x)$; repeated projection neither drifts the objective nor shrinks $F(C)$ spuriously.
+4. **Pre-posterior EVPI monotonicity vs. sample-path non-monotonicity**: Under exact Bayesian updating, observing $y \sim d$ never increases expected remaining uncertainty: $\mathbb{E}_{y}[\mathrm{EVPI}(\pi_t(\cdot \mid y))] \le \mathrm{EVPI}(\pi_t)$. Along a single realized path $y$, however, uncovering decisive counterevidence or a hidden compliance veto can legitimately refute an overconfident prior, yielding $\mathrm{EVPI}(\pi_t(\cdot \mid y)) > \mathrm{EVPI}(\pi_t)$ or higher ordinal estimates $\hat{r}_i(x_{t+1}) > \hat{r}_i(x_t)$.
+5. **Non-commutativity (with explicit counterexamples)**: Under composition, these operators form a non-commutative transformation semigroup on $\mathcal{X}$. **Counterexample 1 ($\Pi_C \circ M_E \ne M_E \circ \Pi_C$)**: Suppose an institutional mandate $C$ forbids non-dividend or restricted-jurisdiction equities. Applying $\Pi_C$ first prunes the infeasible buy action from $F(C)$ immediately, directing $M_E$ toward feasible substitutes; applying $M_E$ first spends the search budget gathering bullish product data for an action outside $F(C)$, leaving zero usable evidence after $\Pi_C$. **Counterexample 2 ($A \circ M_E \ne M_E \circ A$)**: Running $A$ on $E_0=\varnothing$ produces only generic prior disclaimers (redundant shallow cuts) while leaving newly fetched evidence $E_1$ unchallenged; running $A$ after $M_E$ constructs active separating cuts directly against the source reliability and data definitions in $E_1$, yielding $(A \circ M_E)(x_0) \ne (M_E \circ A)(x_0)$. Hence forming a conclusion first and backfilling evidence/red-team sections later is an after-action audit trace, not an equivalent state transition.
 
 ### 3.7.3 EVPI, EVSI, and Finite-Horizon Belief-State MDPs (POMDPs)
 
@@ -449,7 +479,7 @@ When research moves exhibit multi-step dependencies, diminishing returns, and a 
 $$
 W_t(\pi_t) = \max\!\left\{\max_{a \in F(C_t)} \mathbb{E}_{\pi_t}[U(a, \theta)],\; \max_{d \in \mathcal{D}_{\mathrm{desk}}}\!\Big(\mathbb{E}_{y \sim p(\cdot \mid d, \pi_t)}\!\big[W_{t+1}(\pi_t(\cdot \mid y))\big] - c(d) - \delta\, t(d)\Big)\right\}, \quad t < T_{\max}
 $$
-with terminal boundary $W_{T_{\max}}(\pi_{T_{\max}}) = \max_{a \in F(C_{T_{\max}})} \mathbb{E}_{\pi_{T_{\max}}}[U(a, \theta)]$. One-step greedy selection $d_t \in \arg\max_{d \in \mathcal{D}_{\mathrm{desk}}} \mathrm{NV}(d; \pi_t)$ (or heuristic ordinal prioritization by action-flipping desk residuals per unit cost when exact utilities are unmodeled) is explicitly a **myopic heuristic approximation** to the multi-step policy—near-optimal under adaptive submodularity, whereas complementary moves that only flip decisions jointly must be evaluated as bundled composite actions $d = (d_1, d_2)$.
+with terminal boundary $W_{T_{\max}}(\pi_{T_{\max}}) = \max_{a \in F(C_{T_{\max}})} \mathbb{E}_{\pi_{T_{\max}}}[U(a, \theta)]$. Over the product state space $\mathcal{X} = \mathcal{Q} \times \mathcal{C} \times \mathcal{F} \times \mathcal{E} \times \Delta(\Theta) \times 2^{\mathcal{A}} \times \mathcal{J}$, selecting the highest-net-value residual dimension each round corresponds algorithmically to **Block Coordinate Descent (BCD) under the Gauss–Southwell greedy selection rule**, acting as a **myopic heuristic approximation** to the multi-step Bellman policy. Non-smooth BCD theory highlights two convergence pitfalls that the workflow must guard against explicitly: first, **non-separable coupling deadlock (coordinate-wise stationarity $\ne$ joint optimality)**—single-block greedy steps enjoy approximation guarantees under adaptive submodularity, but when two complementary dimensions interact strongly (large Sobol interaction $S_{Ti} - S_i$, e.g., target-buyer hypothesis $r_h$ and willingness-to-pay evidence $r_e$ must be verified together to flip the action), every single-coordinate move may show $\mathrm{NV}(d_i) \le 0$ while the **overlapping joint-block move $d = (d_1, d_2)$** satisfies $\mathrm{NV}(d) > 0$, requiring bundled joint evaluation before declaring stopping; second, **chattering / cycling across pivots**—without switching damping, an agent can oscillate repeatedly between rival theses, motivating a **proximal point regularization barrier** $\frac{1}{2\eta_t} d_{\mathcal{X}}(x, x_t)^2$ under which local refinements (`Keep / Narrow`) require ordinary diagnostic evidence whereas structural frame changes (`Pivot`) must clear a strictly higher Bayes-factor threshold overcoming the proximal penalty.
 
 ### 3.7.4 Optimal Stopping Criterion and Three-Exit Partition
 
@@ -597,7 +627,7 @@ In the Nvidia case, the perspectives should at least include:
 6. Short-term trader: how do flows, trend, and earnings volatility look?
 7. Risk manager: can portfolio exposure and maximum drawdown be tolerated?
 
-Multiple perspectives are not a call for bland balance. They are a way to expose each view's blind spots.
+Multiple perspectives are not a call for bland balance. They expose each view's blind spots and execute the **primal column generation (pricing oracle)** of Section 3.7.2: if every perspective merely argues binary "buy vs. don't buy," the action space stays artificially restricted; effective multi-start expansion must surface at least one new feasible action column with **positive pricing gain ($\Delta_{\mathrm{col}} > 0$) or mean–tail-risk nondominance** (such as tranche entry, cash-secured puts, sector hedging, or a superior substitute asset).
 
 Typical focus areas in the Nvidia case are:
 
@@ -743,7 +773,7 @@ An adversarial process can be:
 4. Judge which evidence is stronger and which evidence remains missing.
 5. Give a conditional action instead of a single-path conclusion.
 
-The purpose of adversarial validation is not to manufacture a moderate conclusion. It is to make the conclusion withstand attack.
+The purpose of adversarial validation is not to manufacture a moderate conclusion, but to operate as the **robust cutting-plane separation oracle** of Section 3.7.2: an opposing argument constitutes an **active separating cut** only if it lies inside credible set $\mathcal{U}$ and prunes the current candidate optimum ($U(a_t^*, \theta_{\mathrm{cut}}^*) < v_t^*$ or breaching $\mathrm{CVaR}_\alpha \le \bar{L}$), whereas generic risk lists that leave action rankings untouched are redundant shallow cuts.
 
 In the Nvidia case, the strongest buying thesis may be: AI compute demand is still expanding; the company remains technically ahead; the software ecosystem reinforces hardware stickiness; data-center business may continue to surprise; and cash flow and margin quality are high. The strongest non-buying thesis may be: current valuation implies very high growth; customer capital expenditure may be cyclical; competition and in-house chips may erode part of the market; export restrictions remain a risk; and if performance merely meets rather than exceeds expectations, the stock can still correct.
 
@@ -820,7 +850,7 @@ Please do not give a single buy / do-not-buy conclusion. Output a decision tree:
 
 ## 4.11 Add Personal Constraints
 
-Recommendations without user constraints often have little meaning. The same security can imply completely different actions for different investors.
+Recommendations without user constraints often have little meaning. The same security can imply completely different actions for different investors. Following the Lagrangian duality principle in Section 2.3, the report should separate slack constraints ($\mu_m^* = 0$) from action-governing **binding constraints ($\mu_m^* > 0$)** and specify the critical shadow prices / switching thresholds (e.g., critical drawdown limit, holding horizon, or existing sector concentration) before mapping them onto concrete investor branches:
 
 | Investor type | Possible conclusion |
 |---|---|
@@ -908,7 +938,7 @@ The next round should not automatically broaden the scope. It should choose the 
 2. Can this unknown be reduced through the next round of desk research?
 3. Is the cost of obtaining that evidence lower than its possible information value?
 
-If an unknown is important but can only be resolved through future earnings, real user interviews, field validation, or professional legal advice, it should not be disguised as a problem that "one more desk-research round" can solve. The report should mark it as external validation, future fact, or non-desk research, rather than iterate forever.
+If an unknown is important but can only be resolved through future earnings, real user interviews, field validation, or professional legal advice, it should not be disguised as a problem that "one more desk-research round" can solve. The report should mark it as external validation, future fact, or non-desk research, rather than iterate forever. Consistent with Gauss–Southwell block coordinate descent, if single-dimension probes appear exhausted ($\mathrm{NV}(d_i) \le 0$) yet two coupled gaps (such as implied EPS growth and hyperscaler capex durability) exhibit high interaction sensitivity, evaluate their bundled joint move $d=(d_1, d_2)$ before stopping; conversely, any frame-level `Pivot` must clear the proximal anti-chattering threshold so consecutive rounds do not oscillate without net evidence gain.
 
 In the Nvidia case, the next direction may not be "continue researching Nvidia," but a more specific question:
 
@@ -930,8 +960,9 @@ Each research round should explicitly state update rules. A simple format is:
 | Evidence supports only object quality, not action attractiveness | Keep the "good object" judgment but do not upgrade the action recommendation |
 | Evidence shows that a key variable is highly sensitive | Lower conclusion certainty and output a conditional decision |
 | Key evidence remains unobtainable through desk research | Mark it as external validation or future fact |
+| Retrieval returns only syndicated reposts or low-signal noise (trust-region gain ratio $\rho_t \le 0$) | Execute a null-step rollback (keep $\pi_{t+1}=\pi_t$), shrink/redirect search channels, or hand off to external validation |
 
-These update rules prevent the agent from "appearing to have read more material" while the conclusion changes in no explainable way. If new evidence changes no hypothesis weight, scenario weight, or action boundary, it is only background information.
+Combined with trust-region step rejection, these update rules prevent the agent both from "appearing to have read more material" without explainable change and from letting noisy web retrieval corrupt an already calibrated posterior. If new evidence changes no hypothesis weight, scenario weight, or action boundary, it is only background information.
 
 ## 5.5 Stopping Rules
 
@@ -1019,7 +1050,11 @@ $$
 ordered strictly from highest to lowest priority:
 
 1. **Tier 1 (Hard-constraint feasibility)**: Any violated hard constraint ($h_k(x)=0$, such as stating assumptions as facts, breaching responsibility/compliance boundaries, or fabricated citations) vetoes delivery unconditionally.
-2. **Tier 2 (Chebyshev / max-residual cap)**: Bounds the worst bottleneck $\max_i r_i(x) \le \tau$ ($\tau=1$ for standard convergence; $\max_i r_i^{\mathrm{desk}}(x) \le 1,\ r_q(x) \le 1,\ \max_i r_i(x) \le 2$ with $h_{\mathrm{tree}}(x)=1$ for conditional handoff). The weighted index $\Phi(x)=\sum_i w_i r_i(x)$ is retained only as an auxiliary diagnostic summary checked under weight-perturbation sets $\mathcal{W}$ ($\max_{w \in \mathcal{W}} \Phi_w(x)$).
+2. **Tier 2 (Augmented Chebyshev / max-residual cap)**: Bounds the worst bottleneck $\max_i r_i(x) \le \tau$ ($\tau=1$ for standard convergence; $\max_i r_i^{\mathrm{desk}}(x) \le 1,\ r_q(x) \le 1,\ \max_i r_i(x) \le 2$ with $h_{\mathrm{tree}}(x)=1$ for conditional handoff). By multi-objective optimization theory, the discrete feasible residual front in $\{0,1,2,3\}^7$ is non-convex, so pure linear scalarization $\Phi(x)=\sum_i w_i r_i(x)$ cannot reach **unsupported Pareto-optimal states** lying inside non-convex indentations for any weight vector $w \in \Delta^7$; by contrast, the **augmented Chebyshev (Tchebycheff) scalarization**:
+   $$
+   \Psi_{\mathrm{aug}}(x; w, \rho) = \max_{i} \big\{w_i r_i(x)\big\} + \rho \sum_{i} w_i r_i(x), \qquad 0 < \rho \ll 1
+   $$
+   is both necessary and sufficient to recover all strict Pareto-optimal states—protecting the non-compensatory worst bottleneck via the max term while using the small $\rho \Phi(x)$ term strictly to break weak-Pareto ties and check weight-perturbation robustness ($\max_{w \in \mathcal{W}} \Phi_w(x)$).
 3. **Tier 3 (Optimal stopping net-value gate)**: No remaining desk-research move has positive net value ($\sup_{d \in \mathcal{D}_{\mathrm{desk}}} \mathrm{NV}(d; \pi) \le 0$).
 4. **Tier 4 (Calibratable rubric proxy threshold)**: Only after Tiers 1–3 pass does the 100-point rubric score $S_{\mathrm{rubric}}(x) \ge s_{\mathrm{mode}}$ (e.g., 80 / 90 / 95 across `quick` / `standard` / `deep`) gate narrative completeness. Thresholds 80/90/95 are configurable proxy parameters calibrated via ROC or cost–loss trade-offs on historical decision benchmarks rather than a priori constants.
 
@@ -1033,7 +1068,7 @@ $$
 $$
 with $\mathcal{A} = \mathcal{A}_{\mathrm{std}} \cup \mathcal{A}_{\mathrm{cond}}$.
 
-Moreover, when the same model generates conclusions and scores residuals, observed residuals $\hat{r}_i(x) = r_i(x) - \delta_{\mathrm{self},i}(x)$ carry downward self-evaluation bias $\delta_{\mathrm{self},i} \ge 0$. Implementations must **compute gate state deterministically and anchor $\hat{r}(x)$ to auditable invariants**: scripts—not model prose—must evaluate $\max_i r_i$, weight sensitivity, net-value signs, and hard-constraint parity; $r_e$ cannot be scored $0$ without independently sourced `supported` claims; and any $\hat{r}_i \ge 2$ automatically caps corresponding $S_{\mathrm{rubric}}$ subscores to block Goodhart inflation.
+Moreover, as formalized by the bilevel program in Section 2.1, when the same model generates conclusions and scores residuals, observed residuals $\hat{r}_i(x) = r_i(x) - \delta_{\mathrm{self},i}(x)$ act as follower-controlled internal slack variables, inducing downward self-evaluation bias $\delta_{\mathrm{self},i} \ge 0$ to economize on retrieval effort $C_{\mathrm{effort}}(x)$. Implementations must **lock the lower-level feasible set $\mathcal{A}(\gamma)$ to exogenous, deterministic invariants**: scripts—not model prose—must evaluate $\max_i r_i$, augmented Chebyshev scores, weight sensitivity, net-value signs, trust-region step acceptance, and hard-constraint parity; $r_e$ cannot be scored $0$ without independently sourced `supported` claims; $r_a$ cannot be scored $0$ when adversarial cuts are purely redundant; and any $\hat{r}_i \ge 2$ automatically caps corresponding $S_{\mathrm{rubric}}$ subscores to block bilevel Goodhart inflation.
 
 ## 6.4 Evaluation Dimensions
 
@@ -1277,3 +1312,7 @@ This method ultimately serves neither the model itself nor the process itself, b
 17. Gneiting, T., and Raftery, A. E. "Strictly proper scoring rules, prediction, and estimation." *Journal of the American Statistical Association*, 102(477), 359–378, 2007.
 18. Saltelli, A. et al. *Global Sensitivity Analysis: The Primer*. Wiley, 2008.
 19. Krippendorff, K. *Content Analysis: An Introduction to Its Methodology* (4th ed.). SAGE, 2018.
+20. Dempe, S. *Foundations of Bilevel Programming*. Kluwer Academic Publishers, 2002.
+21. Kelley, J. E. "The cutting-plane method for solving convex programs." *Journal of the Society for Industrial and Applied Mathematics*, 8(4), 703–712, 1960.
+22. Wright, S. J. "Coordinate descent algorithms." *Mathematical Programming*, 151(1), 3–34, 2015.
+23. Miettinen, K. *Nonlinear Multiobjective Optimization*. Kluwer Academic Publishers, 1999.

@@ -21,7 +21,7 @@ the detailed content contract for each staged artifact.
 `NN-evidence-plan.md` should contain:
 
 - Round decision target for this round, tied to the original question and the latest `index.md` state.
-- Target residual to reduce: identify the primary residual (`r_q`, `r_c`, `r_e`, `r_h`, `r_a`, `r_s`, or `r_j`), why this is the steepest useful direction, expected information value, research cost, and the result that would make another desk-research round unnecessary.
+- Target residual to reduce: identify the primary residual block (`r_q`, `r_c`, `r_e`, `r_h`, `r_a`, `r_s`, or `r_j` via Gauss–Southwell greedy selection—or a bundled joint block `(r_i, r_k)` when two complementary dimensions exhibit strong interaction and only flip the decision together), why this is the steepest useful direction, planned evidence gain baseline (for trust-region step validation), expected information value, research cost, and the result that would make another desk-research round unnecessary.
 - Decision-critical variables that could change the recommendation.
 - Minimum direct evidence: what must be observed directly, what is only background, what cannot substitute for direct proof, and how the Framework Profile Router / Evidence Contract changes those requirements.
 - Source plan: primary or official sources, source scope (`local-only`, `local-first`, `current-first`, or `open`), local files to read first, direct measurements, registry updates, current-source search path, external-search rationale, and companion routing if needed.
@@ -38,7 +38,7 @@ the detailed content contract for each staged artifact.
 - Claim and evidence notes by `claim_id` / `evidence_id`; `claims.jsonl` (supporting optional `confidence_prob` in `[0, 1]` and post-hoc `resolved_outcome` in `{0, 1}` for Brier/ECE calibration) and `evidence.jsonl` (supporting optional `verbatim_quote` + `source_text` substring verification alongside the lexical heuristic `claim_has_weak_support`) remain the canonical evidence registry.
 - Framework coverage: one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
 - For each framework dimension: findings, source role, minimum direct evidence, evidence IDs, contradictions, confidence, decision-critical variables tested, and next evidence target.
-- Notes on data quality, freshness, dynamic source reproducibility, source scope, local files read, external-search rationale, and whether Tavily or a fallback search path was used.
+- Notes on data quality, freshness, dynamic source reproducibility, trust-region retrieval gain assessment ($\rho_t$: whether post-deduplication independent primary evidence met the planned direct-evidence gain, or yielded $\rho_t \le 0$ requiring a null-step belief hold and channel shift), source scope, local files read, external-search rationale, and whether Tavily or a fallback search path was used.
 
 ## Post-Research Brainstorming
 
@@ -48,7 +48,7 @@ the detailed content contract for each staged artifact.
 - Current framing after the research pass.
 - Clarifying questions or explicit assumptions.
 - Candidate next moves organized under one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
-- Multi-start perspective notes: each useful role should state its target function, needed evidence, and most likely error.
+- Multi-start perspective notes and **primal column generation (pricing oracle)**: each useful role should state its target function, needed evidence, and most likely error, and collectively surface at least one omitted feasible action column or structural hypothesis with positive reduced utility ($\Delta_{\mathrm{col}} > 0$, e.g., staged entry, hedging, narrow wedge, or superior substitute) beyond binary prompt options.
 - The decision-critical uncertainty that the next evidence move would reduce.
 - Preferred exploration path, not a final continue/stop decision.
 - Design notes for the next round.
@@ -57,7 +57,7 @@ the detailed content contract for each staged artifact.
 
 `NN-redteam.md` should contain:
 
-- Strongest objections organized under one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
+- Strongest objections organized under one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension, acting as a **robust cutting-plane separation oracle** that distinguishes **active separating cuts** (empirically plausible scenarios $\theta \in \mathcal{U}$ that flip or veto the incumbent recommendation) from **redundant shallow cuts** (generic risk disclaimers that leave action rankings untouched).
 - Better-funded incumbent, stronger alternative, or substitute response when relevant.
 - Alternative explanations or substitutes.
 - Data, legal, distribution, trust, monetization, maintenance, adoption, or policy risks as relevant to the research lens.
@@ -76,10 +76,10 @@ the detailed content contract for each staged artifact.
 - Framework-based synthesis: one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
 - Strongest dimensions, weakest dimensions, cross-dimension judgment, and framework gaps affecting confidence.
 - Action attractiveness vs object quality.
-- Bayesian update (5-level ordinal belief `Very Low / Low / Medium / High / Very High` per core hypothesis with bounded step sizes `prior -> diagnostic strength -> posterior`) and decision tree.
-- Sensitivity And Counterfactuals: key variables, the most conclusion-changing variable, current assumptions, favorable/adverse counterfactuals, evidence needed, desk-researchable gaps, and decision impact.
+- Bayesian update (trust-region 5-level ordinal belief `Very Low / Low / Medium / High / Very High` per core hypothesis with bounded step sizes `prior -> diagnostic strength -> posterior`, executing a **null-step rollback** $\pi_{t+1} = \pi_t$ when retrieval gain ratio $\rho_t \le 0$, under entropic homotopy cooling from Round-1 multi-hypothesis diversity toward convergence or multimodal branching) and decision tree.
+- Sensitivity And Counterfactuals: key variables, the most conclusion-changing variable, cross-variable interaction terms, current assumptions, exact flip thresholds, favorable/adverse counterfactuals, evidence needed, desk-researchable gaps, and decision impact.
 - Implied-expectation reverse-check: what current action, price, choice, adoption, dependency, architecture, or commitment already assumes, and what direct evidence would have to support those expectations.
-- Constraint-specific recommendation branches: what changes for different budgets, horizons, risk tolerance, existing exposure, team capacity, reversibility, compliance burden, or other user/context states.
+- Constraint-specific recommendation branches (Lagrangian duality): separate zero-VOI slack constraints ($\mu_m^* = 0$) from action-governing binding constraints ($\mu_m^* > 0$), state critical switching shadow prices / thresholds ($\lambda_{\mathrm{crit}}$ on the Mean–CVaR frontier, budget/horizon breakpoints), and map what changes across user/context states.
 - What changed from the prior round.
 - Best next question.
 - Recommended next action.
@@ -93,7 +93,7 @@ the detailed content contract for each staged artifact.
 - Raw decision: exactly one of `Keep`, `Narrow`, `Pivot`, `Kill`, or `Final`.
 - Round evidence quality gate with one `### <framework dimension>` subsection per brief-defined or evidence-refined dimension.
 - Residual vector `r_q/r_c/r_e/r_h/r_a/r_s/r_j`, each scored 0-3 (`0` resolved, `1` minor gap, `2` decision-level gap, `3` severe blocking gap), distinguishing desk-reducible gaps from external/future gaps, with `Any residual at 3: yes/no` matching the vector.
-- Target residual for the next round, action-flipping expected information value of next research, research cost, and `VOI greater than cost: yes/no` (`Final` is invalid when `VOI greater than cost: yes` or `r_q >= 2`).
+- Target residual for the next round (including bundled joint-block moves when complementary dimensions deadlock individually, and proximal anti-chattering justification whenever proposing a frame-level `Pivot`), action-flipping expected information value of next research, research cost, and `VOI greater than cost: yes/no` (`Final` is invalid when `VOI greater than cost: yes` or `r_q >= 2`).
 - Hard constraints satisfied, blocking hard constraints, and soft residuals that can be weighted.
 - Evidence coverage, weakest dimensions, implied expectation check and reverse-check, future facts vs desk-researchable gaps, anti-narrative regularizers, decision tree triggers, Bayesian update needed, Kill scope, original question still open, continue/stop implication, and next-round focus.
 - Next-round target.
@@ -112,7 +112,7 @@ the detailed content contract for each staged artifact.
 - Hard Constraint Gate: whether non-compensatory hard constraints defining feasible set `F(C)` are satisfied, blocking hard constraints, and non-contradictory pass/fail/pending status matching the latest `NN-evolver.md`.
 - Wiki / Graph Index Status.
 - Final Report Quality Gate after `report.md` exists (evaluated last in the strict lexicographic hierarchy: `hard constraints > max residual > EVSI stopping net value > calibratable rubric threshold`).
-- Optional `decision-state.json`: structured actions, hard constraints, scenario loss/utility matrix, residual vector & weights, candidate `research_moves` (`evsi`, `cost`, `time_cost`), and rubric subscores verified deterministically by `survey_round.py compute-state` and cross-checked during `check` / `check-final`.
+- Optional `decision-state.json`: structured actions, hard & resource/CVaR constraints, scenario loss/utility matrix, residual vector & weights (for augmented Chebyshev $\Psi_{\mathrm{aug}}$ and weight-perturbation bounds), candidate `research_moves` and coupled `joint_moves` (`evsi`, `cost`, `time_cost`), optional `candidate_columns` (primal pricing oracle), `adversarial_cuts` (dual separating cuts), `trust_region` step-acceptance checks, `proximal_pivot` margins, and rubric subscores verified deterministically by `survey_round.py compute-state` and cross-checked as exogenous bilevel invariants during `check` / `check-final`.
 
 `Continuation Status` must distinguish real blockers from transient host/tool
 approval. Use `Workflow State: awaiting_tool_approval` only while an actual tool

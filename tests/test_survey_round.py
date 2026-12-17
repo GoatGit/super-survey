@@ -3763,6 +3763,238 @@ Sources were checked during this round and remain directional.
         self.assertIn("Decision cannot be Final while positive net-value desk move", final_blocked.stdout)
         self.assertIn("lexicographic final gate blocked at tier_3_stopping_net_value", final_blocked.stdout)
 
+    def test_papers_and_skill_define_six_optimization_pillars(self) -> None:
+        zh_paper = (ROOT / "如何拒绝AI谄媚人类.md").read_text(encoding="utf-8")
+        en_paper = (ROOT / "Rejecting-AI-Sycophancy-Toward-Humans.md").read_text(encoding="utf-8")
+        for paper in (zh_paper, en_paper):
+            self.assertIn(r"\mathcal{A}(\gamma)", paper)
+            self.assertIn(r"C_{\mathrm{effort}}(x)", paper)
+            self.assertIn(r"\lambda_{\mathrm{crit}}", paper)
+            self.assertIn(r"J_{\tau_t}(\pi)", paper)
+            self.assertIn(r"\Delta_{\mathrm{col}}(a_{\mathrm{new}})", paper)
+            self.assertIn(r"\theta_{\mathrm{cut}}^*", paper)
+            self.assertIn(r"\rho_t =", paper)
+            self.assertIn(r"d_{\mathcal{X}}(x, x_t)^2", paper)
+            self.assertIn(r"\Psi_{\mathrm{aug}}(x; w, \rho)", paper)
+            self.assertIn("Gauss–Southwell", paper)
+
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        contracts = (ROOT / "references" / "artifact-contracts.md").read_text(encoding="utf-8")
+        evolver_ref = (ROOT / "references" / "lightweight-evolver.md").read_text(encoding="utf-8")
+        quality_ref = (ROOT / "references" / "research-quality.md").read_text(encoding="utf-8")
+
+        self.assertIn("primal column generation", skill.lower())
+        self.assertIn("cutting-plane separation", skill.lower())
+        self.assertIn("augmented chebyshev", skill.lower())
+        self.assertIn("trust-region", skill.lower())
+        self.assertIn("bilevel", skill.lower())
+        self.assertIn("active separating cuts", contracts.lower())
+        self.assertIn("proximal", evolver_ref.lower())
+        self.assertIn("complementary slackness", quality_ref.lower())
+        self.assertIn("entropic homotopy", quality_ref.lower())
+
+    def test_lagrangian_duality_mean_cvar_frontier_and_complementary_slackness(self) -> None:
+        survey_dir = self.init_round(topic="Lagrangian Duality")
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=93,
+            evolver_decision="Final.",
+            evolver_evidence_needed="Only external telemetry remains.",
+        )
+        # 4 actions:
+        # aggressive: EU = 50, Bear loss = 40 (prob 0.2 -> CVaR_0.8 = 40)
+        # hedged:     EU = 35, Bear loss = 10 (CVaR_0.8 = 10) -> switch from aggressive at (50-35)/(40-10) = 0.5
+        # dominated:  EU = 15, Bear loss = 8  (CVaR_0.8 = 8)  -> dominated by chord between hedged & safe!
+        # safe_wait:  EU = 5,  Bear loss = -2.5 (CVaR_0.8 = -2.5) -> switch from hedged at (35-5)/(10-(-2.5)) = 2.4
+        state = {
+            "actions": ["aggressive", "hedged", "dominated_mid", "safe_wait"],
+            "hard_constraints": {"legal_ok": 1},
+            "resource_constraints": {
+                "budget_cap": {
+                    "limit": 100.0,
+                    "usage": {"aggressive": 80.0, "hedged": 50.0, "dominated_mid": 40.0, "safe_wait": 5.0},
+                }
+            },
+            "scenarios": ["bull", "base", "bear"],
+            "scenario_probs": {"bull": 0.3, "base": 0.5, "bear": 0.2},
+            "utility_matrix": {
+                "aggressive": {"bull": 110.0, "base": 50.0, "bear": -40.0},
+                "hedged": {"bull": 70.0, "base": 32.0, "bear": -10.0},
+                "dominated_mid": {"bull": 30.0, "base": 15.2, "bear": -8.0},
+                "safe_wait": {"bull": 5.0, "base": 6.0, "bear": 2.5},
+            },
+            "cvar_alpha": 0.8,
+            "cvar_limit": 15.0,
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+            "research_moves": [],
+        }
+        (survey_dir / "decision-state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        res = run_cli("compute-state", str(survey_dir), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+
+        duality = payload["lagrangian_duality"]
+        frontier_actions = [item["action"] for item in duality["mean_cvar_frontier"]]
+        self.assertEqual(frontier_actions, ["aggressive", "hedged", "safe_wait"])
+        switches = duality["critical_switching_lambdas"]
+        self.assertEqual(len(switches), 2)
+        self.assertAlmostEqual(switches[0]["lambda_crit"], 0.5, places=5)
+        self.assertAlmostEqual(switches[1]["lambda_crit"], 2.4, places=5)
+
+        # cvar_limit = 15 prunes 'aggressive' (CVaR=40), so cvar_limit is BINDING with supporting shadow price 0.5,
+        # while budget_cap = 100 is strictly SLACK (zero VOI by complementary slackness).
+        c_status = duality["constraint_status"]
+        self.assertEqual(c_status["cvar_limit"]["status"], "binding")
+        self.assertAlmostEqual(c_status["cvar_limit"]["supporting_shadow_price"], 0.5, places=5)
+        self.assertFalse(c_status["cvar_limit"]["complementary_slackness_zero_voi"])
+        self.assertEqual(c_status["budget_cap"]["status"], "slack")
+        self.assertTrue(c_status["budget_cap"]["complementary_slackness_zero_voi"])
+
+    def test_column_generation_and_cutting_plane_separation_oracles(self) -> None:
+        survey_dir = self.init_round(topic="Column And Cut Oracles")
+        self._write_substantive_required_files(survey_dir, include_report=False, evolver_decision="Keep.")
+        # Align index.md and 01-evolver.md residuals to r_a=0 to test bilevel slack rejection when cuts are shallow
+        for fname in ("index.md", "01-evolver.md"):
+            fpath = survey_dir / fname
+            fpath.write_text(
+                fpath.read_text(encoding="utf-8")
+                .replace("r_a=1", "r_a=0")
+                .replace("VOI greater than cost: no.", "VOI greater than cost: yes."),
+                encoding="utf-8",
+            )
+
+        state = {
+            "actions": ["buy_outright", "wait"],
+            "hard_constraints": {"compliant": 1},
+            "scenarios": ["bull", "base", "bear"],
+            "scenario_probs": {"bull": 0.4, "base": 0.4, "bear": 0.2},
+            "utility_matrix": {
+                "buy_outright": {"bull": 100.0, "base": 30.0, "bear": -60.0},
+                "wait": {"bull": 0.0, "base": 5.0, "bear": 10.0},
+            },
+            "candidate_columns": {
+                "staged_collar": {"bull": 80.0, "base": 35.0, "bear": -5.0},
+                "inferior_clone": {"bull": 20.0, "base": 0.0, "bear": -70.0},
+            },
+            "adversarial_cuts": [
+                {"id": "mild_noise", "plausible": True, "scenario_probs": {"bull": 0.35, "base": 0.45, "bear": 0.20}},
+                {"id": "alien_invasion", "plausible": False, "scenario": "bear"},
+            ],
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 0, "r_s": 1, "r_j": 0},
+            "research_moves": [{"id": "check_collar_spread", "kind": "desk", "evsi": 6.0, "cost": 1.0}],
+        }
+        state_path = survey_dir / "decision-state.json"
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        # Shallow + implausible cuts cannot justify r_a = 0 when EVPI > 0
+        shallow_fail = run_cli("compute-state", str(survey_dir), "--json")
+        self.assertEqual(shallow_fail.returncode, 1)
+        fail_payload = json.loads(shallow_fail.stdout)
+        self.assertTrue(
+            any("r_a cannot be 0 when EVPI > 0" in err for err in fail_payload["errors"]),
+            fail_payload["errors"],
+        )
+
+        # Adding an active plausible separating cut that flips optimal action from buy_outright to wait resolves the check
+        state["adversarial_cuts"].append(
+            {"id": "capex_contraction_cut", "plausible": True, "scenario_probs": {"bull": 0.05, "base": 0.25, "bear": 0.70}}
+        )
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        ok_res = run_cli("compute-state", str(survey_dir), "--json")
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        payload = json.loads(ok_res.stdout)
+
+        cols = {c["action"]: c for c in payload["column_generation"]}
+        self.assertTrue(cols["staged_collar"]["enter_restricted_master"])
+        self.assertGreater(cols["staged_collar"]["bayes_pricing_gain"], 0.0)
+        self.assertFalse(cols["inferior_clone"]["enter_restricted_master"])
+
+        cuts = payload["cutting_planes"]
+        self.assertEqual(cuts["active_separating_cuts"], ["capex_contraction_cut"])
+        self.assertEqual(cuts["redundant_shallow_cuts"], ["mild_noise"])
+        self.assertEqual(cuts["out_of_uncertainty_set_cuts"], ["alien_invasion"])
+
+    def test_trust_region_joint_block_bcd_proximal_pivot_and_augmented_chebyshev(self) -> None:
+        survey_dir = self.init_round(topic="BCD Trust Region Proximal")
+        self._write_substantive_required_files(
+            survey_dir,
+            report_score=93,
+            evolver_decision="Final.",
+            evolver_evidence_needed="No single desk target appeared positive.",
+        )
+
+        # 1. Coupled joint-block move unlocks positive NV even when all single desk moves have NV <= 0, blocking premature Final
+        state = {
+            "actions": ["launch", "wait"],
+            "hard_constraints": {"tos_ok": 1},
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+            "weights": {"r_q": 0.2, "r_c": 0.2, "r_e": 0.2, "r_h": 0.1, "r_a": 0.1, "r_s": 0.1, "r_j": 0.1},
+            "chebyshev_rho": 0.1,
+            "research_moves": [
+                {"id": "probe_segment_only", "kind": "desk", "evsi": 1.0, "cost": 1.5, "time_cost": 0.0},
+                {"id": "probe_pricing_only", "kind": "desk", "evsi": 1.2, "cost": 1.5, "time_cost": 0.0},
+            ],
+            "joint_moves": [
+                {
+                    "id": "coupled_segment_pricing_bundle",
+                    "blocks": ["r_h", "r_e"],
+                    "kind": "desk",
+                    "evsi": 7.5,
+                    "cost": 2.5,
+                    "time_cost": 0.5,
+                }
+            ],
+            "trust_region": {
+                "predicted_gain": 0.5,
+                "actual_gain": 0.0,
+                "acceptance_threshold": 0.1,
+                "prior_radius": 2.0,
+                "shrink_factor": 0.5,
+                "applied_belief_shift": 1.0,
+            },
+        }
+        state_path = survey_dir / "decision-state.json"
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        blocked = run_cli("compute-state", str(survey_dir), "--json")
+        self.assertEqual(blocked.returncode, 1)
+        b_payload = json.loads(blocked.stdout)
+        # Augmented Chebyshev: max_i(w_i * r_i) = 0.2 * 1 = 0.2; Phi = 0.7; Psi_aug = 0.2 + 0.1 * 0.7 = 0.27
+        self.assertAlmostEqual(b_payload["augmented_chebyshev"], 0.27, places=6)
+        self.assertTrue(b_payload["coupled_deadlock_unlocked"])
+        self.assertAlmostEqual(b_payload["sup_desk_net_value"], 4.5, places=6)
+        self.assertTrue(any("Decision cannot be Final" in e for e in b_payload["errors"]), b_payload["errors"])
+        self.assertTrue(any("requires a null-step belief hold" in e for e in b_payload["errors"]), b_payload["errors"])
+
+        # 2. Switch to Pivot decision: enforce null-step (applied_belief_shift=0) and test proximal anti-chattering barrier
+        pivot_dir = self.init_round(topic="Proximal Pivot Barrier")
+        self._write_substantive_required_files(pivot_dir, include_report=False, evolver_decision="Pivot.")
+        evolver_file = pivot_dir / "01-evolver.md"
+        evolver_file.write_text(
+            evolver_file.read_text(encoding="utf-8").replace(
+                "VOI greater than cost: no.", "VOI greater than cost: yes."
+            ),
+            encoding="utf-8",
+        )
+        state["trust_region"]["applied_belief_shift"] = 0.0
+        # Proximal penalty = (1.0^2) / (2 * 0.5) = 1.0 > evidence_gain 0.4 -> unjustified chattering Pivot!
+        state["proximal_pivot"] = {"evidence_gain": 0.4, "frame_distance": 1.0, "proximal_eta": 0.5}
+        (pivot_dir / "decision-state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        chatter_fail = run_cli("check", str(pivot_dir))
+        self.assertEqual(chatter_fail.returncode, 1)
+        self.assertIn("Pivot decision fails proximal anti-chattering barrier", chatter_fail.stdout)
+
+        # Strong diagnostic evidence overcoming proximal penalty justifies Pivot
+        state["proximal_pivot"]["evidence_gain"] = 1.6
+        (pivot_dir / "decision-state.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        pivot_ok = run_cli("compute-state", str(pivot_dir), "--json")
+        self.assertEqual(pivot_ok.returncode, 0, pivot_ok.stdout + pivot_ok.stderr)
+        p_payload = json.loads(pivot_ok.stdout)
+        self.assertFalse(p_payload["trust_region"]["step_accepted"])
+        self.assertAlmostEqual(p_payload["trust_region"]["updated_radius"], 1.0, places=6)
+        self.assertTrue(p_payload["proximal_pivot"]["pivot_justified"])
+
 
 if __name__ == "__main__":
     unittest.main()

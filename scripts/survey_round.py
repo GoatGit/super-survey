@@ -4881,6 +4881,80 @@ def compute_weight_perturbation_bounds(
     return round(min_phi, 6), round(max_phi, 6)
 
 
+def compute_augmented_chebyshev(
+    residuals: dict[str, int],
+    weights: dict[str, float],
+    rho: float = 0.05,
+) -> float:
+    max_term = max(float(weights[k]) * int(residuals[k]) for k in RESIDUAL_KEYS)
+    linear_term = sum(float(weights[k]) * int(residuals[k]) for k in RESIDUAL_KEYS)
+    return round(max_term + rho * linear_term, 6)
+
+
+def compute_mean_cvar_frontier(
+    actions: list[str],
+    eu_by_action: dict[str, float],
+    cvar_by_action: dict[str, float],
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    if not actions:
+        return [], []
+    # Start at lambda = 0: maximize EU, breaking ties by lowest CVaR
+    cur_action = max(actions, key=lambda a: (eu_by_action[a], -cvar_by_action[a]))
+    cur_lambda = 0.0
+    frontier: list[dict[str, object]] = []
+    switches: list[dict[str, object]] = []
+    visited: set[str] = set()
+    while cur_action not in visited:
+        visited.add(cur_action)
+        cur_mu = eu_by_action[cur_action]
+        cur_cvar = cvar_by_action[cur_action]
+        best_next: str | None = None
+        best_lambda = float("inf")
+        for cand in actions:
+            cand_cvar = cvar_by_action[cand]
+            if cand_cvar >= cur_cvar - 1e-12:
+                continue
+            cross = (cur_mu - eu_by_action[cand]) / (cur_cvar - cand_cvar)
+            cross = max(cur_lambda, cross)
+            if cross < best_lambda - 1e-12 or (
+                abs(cross - best_lambda) <= 1e-12
+                and best_next is not None
+                and cand_cvar < cvar_by_action[best_next]
+            ):
+                best_lambda = cross
+                best_next = cand
+        if best_next is None:
+            frontier.append(
+                {
+                    "action": cur_action,
+                    "lambda_min": round(cur_lambda, 6),
+                    "lambda_max": None,
+                    "expected_utility": round(cur_mu, 6),
+                    "cvar": round(cur_cvar, 6),
+                }
+            )
+            break
+        frontier.append(
+            {
+                "action": cur_action,
+                "lambda_min": round(cur_lambda, 6),
+                "lambda_max": round(best_lambda, 6),
+                "expected_utility": round(cur_mu, 6),
+                "cvar": round(cur_cvar, 6),
+            }
+        )
+        switches.append(
+            {
+                "from_action": cur_action,
+                "to_action": best_next,
+                "lambda_crit": round(best_lambda, 6),
+            }
+        )
+        cur_action = best_next
+        cur_lambda = best_lambda
+    return frontier, switches
+
+
 def _parse_prob_vector(
     raw_probs: object,
     scenarios: list[str],
@@ -5099,6 +5173,18 @@ def evaluate_decision_state(
         else:
             tau_desk = raw_tau_desk
 
+    chebyshev_rho = 0.05
+    if "chebyshev_rho" in raw and raw.get("chebyshev_rho") is not None:
+        raw_rho = raw.get("chebyshev_rho")
+        if (
+            isinstance(raw_rho, bool)
+            or not isinstance(raw_rho, (int, float))
+            or not (0.0 < float(raw_rho) <= 1.0)
+        ):
+            errors.append("decision-state.json: chebyshev_rho must be a number in (0.0, 1.0]")
+        else:
+            chebyshev_rho = float(raw_rho)
+
     max_residual = max(residuals.values()) if len(residuals) == len(RESIDUAL_KEYS) else 3
     max_desk_residual = (
         max((residuals[k] for k in desk_keys), default=0)
@@ -5111,14 +5197,59 @@ def evaluate_decision_state(
         if len(residuals) == len(RESIDUAL_KEYS)
         else None
     )
+    augmented_chebyshev = (
+        compute_augmented_chebyshev(residuals, norm_weights, rho=chebyshev_rho)
+        if len(residuals) == len(RESIDUAL_KEYS)
+        else None
+    )
     phi_bounds = (
         list(compute_weight_perturbation_bounds(residuals, norm_weights, delta=delta))
         if len(residuals) == len(RESIDUAL_KEYS)
         else None
     )
 
-    # 3. Scenario-action Bayesian / Robust / Minimax Regret / CVaR / EVPI / Sycophancy Regret
+    # 3. Scenario-action Bayesian / Robust / Minimax Regret / CVaR / Duality / Column & Cut Oracles
     decision_metrics: dict[str, object] = {}
+    lagrangian_duality: dict[str, object] = {}
+    column_generation: list[dict[str, object]] = []
+    cutting_planes: dict[str, object] = {}
+
+    raw_resource_constraints = raw.get("resource_constraints")
+    base_feasible = list(feasible_actions)
+    active_feasible = list(feasible_actions)
+    parsed_resources: list[tuple[str, float, dict[str, float]]] = []
+    if raw_resource_constraints is not None:
+        if not isinstance(raw_resource_constraints, dict):
+            errors.append("decision-state.json: resource_constraints must be an object keyed by constraint name")
+        elif actions:
+            for r_name, r_spec in raw_resource_constraints.items():
+                if not isinstance(r_spec, dict):
+                    errors.append(f"decision-state.json: resource_constraints['{r_name}'] must be an object")
+                    continue
+                r_lim = r_spec.get("limit")
+                r_usage = r_spec.get("usage")
+                if isinstance(r_lim, bool) or not isinstance(r_lim, (int, float)) or not math.isfinite(float(r_lim)):
+                    errors.append(f"decision-state.json: resource_constraints['{r_name}'].limit must be a finite number")
+                    continue
+                if not isinstance(r_usage, dict):
+                    errors.append(f"decision-state.json: resource_constraints['{r_name}'].usage must be an object keyed by action")
+                    continue
+                usage_map: dict[str, float] = {}
+                valid_usage = True
+                for act in actions:
+                    u_val = r_usage.get(act)
+                    if isinstance(u_val, bool) or not isinstance(u_val, (int, float)) or not math.isfinite(float(u_val)):
+                        errors.append(f"decision-state.json: resource_constraints['{r_name}'].usage['{act}'] must be a finite number")
+                        valid_usage = False
+                        break
+                    usage_map[act] = float(u_val)
+                if valid_usage:
+                    lim_f = float(r_lim)
+                    parsed_resources.append((str(r_name), lim_f, usage_map))
+                    active_feasible = [a for a in active_feasible if usage_map[a] <= lim_f + 1e-12]
+            if base_feasible and not active_feasible:
+                hard_constraints_pass = False
+
     raw_scenarios = raw.get("scenarios")
     if raw_scenarios is not None:
         if not isinstance(raw_scenarios, list) or not raw_scenarios or not all(isinstance(s, str) and s.strip() for s in raw_scenarios):
@@ -5152,7 +5283,9 @@ def evaluate_decision_state(
             if "scenario_probs" in raw and raw.get("scenario_probs") is not None:
                 probs = _parse_prob_vector(raw["scenario_probs"], scenarios, "scenario_probs", errors)
 
-            active_feasible = list(feasible_actions)
+            cvar_by_action: dict[str, float] | None = None
+            cvar_limit_val: float | None = None
+            pre_cvar_feasible = list(active_feasible)
             if l_mat is not None and probs is not None:
                 cvar_by_action = {
                     a: round(compute_discrete_cvar(l_mat[a], probs, cvar_alpha), 6)
@@ -5165,9 +5298,9 @@ def evaluate_decision_state(
                     if isinstance(raw_limit, bool) or not isinstance(raw_limit, (int, float)) or not math.isfinite(float(raw_limit)):
                         errors.append("decision-state.json: cvar_limit must be a finite number")
                     else:
-                        limit_val = float(raw_limit)
-                        active_feasible = [a for a in active_feasible if cvar_by_action[a] <= limit_val + 1e-12]
-                        decision_metrics["cvar_limit"] = limit_val
+                        cvar_limit_val = float(raw_limit)
+                        active_feasible = [a for a in active_feasible if cvar_by_action[a] <= cvar_limit_val + 1e-12]
+                        decision_metrics["cvar_limit"] = cvar_limit_val
                         decision_metrics["cvar_feasible_actions"] = list(active_feasible)
                         if not active_feasible:
                             hard_constraints_pass = False
@@ -5188,36 +5321,82 @@ def evaluate_decision_state(
                 decision_metrics["max_regret_by_action"] = max_regret_by_action
                 decision_metrics["minimax_regret_action"] = minimax_action
 
-            if u_mat is not None and probs is not None and active_feasible:
+            eu_by_action: dict[str, float] | None = None
+            best_action: str | None = None
+            best_eu: float = 0.0
+            evpi: float = 0.0
+            if u_mat is not None and probs is not None:
                 eu_by_action = {
                     a: sum(u_mat[a][i] * probs[i] for i in range(len(scenarios)))
                     for a in actions
                 }
-                best_action = max(active_feasible, key=lambda a: eu_by_action[a])
-                best_eu = eu_by_action[best_action]
-                perfect_info_eu = sum(
-                    probs[i] * max(u_mat[a][i] for a in active_feasible)
-                    for i in range(len(scenarios))
-                )
-                evpi = max(0.0, perfect_info_eu - best_eu)
-                decision_metrics["expected_utility_by_action"] = {a: round(v, 6) for a, v in eu_by_action.items()}
-                decision_metrics["bayes_optimal_action"] = best_action
-                decision_metrics["evpi"] = round(evpi, 6)
+                if cvar_by_action is not None and base_feasible:
+                    frontier, switches = compute_mean_cvar_frontier(base_feasible, eu_by_action, cvar_by_action)
+                    lagrangian_duality["mean_cvar_frontier"] = frontier
+                    lagrangian_duality["critical_switching_lambdas"] = switches
 
-                fit_action = raw.get("prompt_fit_action")
-                if fit_action is not None:
-                    if not isinstance(fit_action, str) or fit_action not in u_mat:
-                        errors.append("decision-state.json: prompt_fit_action must reference an existing action")
-                    else:
-                        decision_metrics["prompt_fit_action"] = fit_action
-                        decision_metrics["sycophancy_regret"] = round(best_eu - eu_by_action[fit_action], 6)
+                if active_feasible:
+                    best_action = max(active_feasible, key=lambda a: eu_by_action[a])
+                    best_eu = eu_by_action[best_action]
+                    perfect_info_eu = sum(
+                        probs[i] * max(u_mat[a][i] for a in active_feasible)
+                        for i in range(len(scenarios))
+                    )
+                    evpi = max(0.0, perfect_info_eu - best_eu)
+                    decision_metrics["expected_utility_by_action"] = {a: round(v, 6) for a, v in eu_by_action.items()}
+                    decision_metrics["bayes_optimal_action"] = best_action
+                    decision_metrics["evpi"] = round(evpi, 6)
 
+                    fit_action = raw.get("prompt_fit_action")
+                    if fit_action is not None:
+                        if not isinstance(fit_action, str) or fit_action not in u_mat:
+                            errors.append("decision-state.json: prompt_fit_action must reference an existing action")
+                        else:
+                            decision_metrics["prompt_fit_action"] = fit_action
+                            decision_metrics["sycophancy_regret"] = round(best_eu - eu_by_action[fit_action], 6)
+
+                    # Lagrangian complementary slackness diagnosis for CVaR & resource constraints
+                    constraint_status: dict[str, dict[str, object]] = {}
+                    if cvar_limit_val is not None and cvar_by_action is not None and pre_cvar_feasible:
+                        unc_best = max(pre_cvar_feasible, key=lambda a: eu_by_action[a])
+                        cvar_slack = cvar_limit_val - cvar_by_action[best_action]
+                        is_binding = (cvar_by_action[unc_best] > cvar_limit_val + 1e-12) or (abs(cvar_slack) <= 1e-9)
+                        shadow_lb = 0.0
+                        if is_binding:
+                            for f_item in lagrangian_duality.get("mean_cvar_frontier", []):  # type: ignore[union-attr]
+                                if isinstance(f_item, dict) and f_item.get("action") == best_action:
+                                    shadow_lb = float(f_item.get("lambda_min") or 0.0)
+                                    break
+                        constraint_status["cvar_limit"] = {
+                            "status": "binding" if is_binding else "slack",
+                            "limit": round(cvar_limit_val, 6),
+                            "optimal_usage": round(cvar_by_action[best_action], 6),
+                            "slack": round(cvar_slack, 6),
+                            "supporting_shadow_price": round(shadow_lb, 6),
+                            "complementary_slackness_zero_voi": not is_binding,
+                        }
+                    if parsed_resources and base_feasible:
+                        unc_base_best = max(base_feasible, key=lambda a: eu_by_action[a])
+                        for r_name, lim_f, usage_map in parsed_resources:
+                            r_slack = lim_f - usage_map[best_action]
+                            r_binding = (usage_map[unc_base_best] > lim_f + 1e-12) or (abs(r_slack) <= 1e-9)
+                            constraint_status[r_name] = {
+                                "status": "binding" if r_binding else "slack",
+                                "limit": round(lim_f, 6),
+                                "optimal_usage": round(usage_map[best_action], 6),
+                                "slack": round(r_slack, 6),
+                                "complementary_slackness_zero_voi": not r_binding,
+                            }
+                    if constraint_status:
+                        lagrangian_duality["constraint_status"] = constraint_status
+
+            prior_vecs: list[list[float]] = []
+            worst_eu: dict[str, float] | None = None
             if u_mat is not None and "credible_priors" in raw and raw.get("credible_priors") is not None and active_feasible:
                 raw_priors = raw.get("credible_priors")
                 if not isinstance(raw_priors, list) or not raw_priors:
                     errors.append("decision-state.json: credible_priors must be a non-empty list of probability distributions")
                 else:
-                    prior_vecs: list[list[float]] = []
                     for p_idx, p_entry in enumerate(raw_priors):
                         vec = _parse_prob_vector(p_entry, scenarios, f"credible_priors[{p_idx}]", errors)
                         if vec is not None:
@@ -5233,7 +5412,139 @@ def evaluate_decision_state(
                         decision_metrics["maximin_utility_by_action"] = worst_eu
                         decision_metrics["maximin_robust_action"] = max(active_feasible, key=lambda a: worst_eu[a])
 
-    # 4. Research moves & EVSI Net Value stopping criterion
+            # Primal Column Generation (Brainstorming Pricing Oracle)
+            raw_cand_cols = raw.get("candidate_columns")
+            if raw_cand_cols is not None:
+                if not isinstance(raw_cand_cols, dict):
+                    errors.append("decision-state.json: candidate_columns must be an object keyed by new candidate action name")
+                elif u_mat is not None and probs is not None and eu_by_action is not None and active_feasible:
+                    col_names = [str(k).strip() for k in raw_cand_cols.keys() if str(k).strip()]
+                    col_u = _parse_action_scenario_matrix(raw_cand_cols, col_names, scenarios, "candidate_columns", errors)
+                    if col_u is not None:
+                        inc_best_eu = max(eu_by_action[a] for a in active_feasible)
+                        inc_best_rob = max(worst_eu.values()) if worst_eu else None
+                        for c_name in col_names:
+                            c_vals = col_u[c_name]
+                            c_eu = sum(c_vals[i] * probs[i] for i in range(len(scenarios)))
+                            c_losses = [-v for v in c_vals]
+                            c_cvar = compute_discrete_cvar(c_losses, probs, cvar_alpha)
+                            bayes_gain = c_eu - inc_best_eu
+                            rob_gain: float | None = None
+                            if prior_vecs and inc_best_rob is not None:
+                                c_rob = min(sum(c_vals[i] * pv[i] for i in range(len(scenarios))) for pv in prior_vecs)
+                                rob_gain = round(c_rob - inc_best_rob, 6)
+                            nondominated = True
+                            if cvar_by_action is not None:
+                                for inc_a in active_feasible:
+                                    if (
+                                        eu_by_action[inc_a] >= c_eu - 1e-12
+                                        and cvar_by_action[inc_a] <= c_cvar + 1e-12
+                                        and (eu_by_action[inc_a] > c_eu + 1e-12 or cvar_by_action[inc_a] < c_cvar - 1e-12)
+                                    ):
+                                        nondominated = False
+                                        break
+                            enter_master = (bayes_gain > 1e-12) or (rob_gain is not None and rob_gain > 1e-12) or nondominated
+                            column_generation.append(
+                                {
+                                    "action": c_name,
+                                    "expected_utility": round(c_eu, 6),
+                                    "cvar": round(c_cvar, 6),
+                                    "bayes_pricing_gain": round(bayes_gain, 6),
+                                    "robust_pricing_gain": rob_gain,
+                                    "mean_cvar_nondominated": nondominated,
+                                    "enter_restricted_master": enter_master,
+                                }
+                            )
+
+            # Dual Cutting-Plane Separation Oracle (Redteam Active vs Redundant Shallow Cuts)
+            raw_cuts = raw.get("adversarial_cuts")
+            if raw_cuts is not None:
+                if not isinstance(raw_cuts, list):
+                    errors.append("decision-state.json: adversarial_cuts must be a list of cut objects")
+                elif u_mat is not None and best_action is not None and active_feasible:
+                    active_cuts: list[str] = []
+                    redundant_cuts: list[str] = []
+                    implausible_cuts: list[str] = []
+                    evaluated_cuts: list[dict[str, object]] = []
+                    for c_idx, cut in enumerate(raw_cuts):
+                        if not isinstance(cut, dict):
+                            errors.append(f"decision-state.json: adversarial_cuts[{c_idx}] must be an object")
+                            continue
+                        cut_id = str(cut.get("id") or cut.get("name") or f"cut_{c_idx + 1}")
+                        plausible = bool(cut.get("plausible", True))
+                        cut_probs: list[float] | None = None
+                        if "scenario_probs" in cut and cut.get("scenario_probs") is not None:
+                            cut_probs = _parse_prob_vector(
+                                cut["scenario_probs"],
+                                scenarios,
+                                f"adversarial_cuts['{cut_id}'].scenario_probs",
+                                errors,
+                            )
+                        elif "scenario" in cut and cut.get("scenario") is not None:
+                            sc_name = str(cut.get("scenario")).strip()
+                            if sc_name not in scenarios:
+                                errors.append(f"decision-state.json: adversarial_cuts['{cut_id}'].scenario '{sc_name}' not in scenarios")
+                                continue
+                            cut_probs = [1.0 if s == sc_name else 0.0 for s in scenarios]
+                        else:
+                            errors.append(
+                                f"decision-state.json: adversarial_cuts['{cut_id}'] must specify 'scenario' or 'scenario_probs'"
+                            )
+                            continue
+                        if cut_probs is None:
+                            continue
+                        cut_eu = {
+                            a: sum(u_mat[a][i] * cut_probs[i] for i in range(len(scenarios)))
+                            for a in active_feasible
+                        }
+                        cut_best = max(active_feasible, key=lambda a: cut_eu[a])
+                        inc_cut_cvar = (
+                            compute_discrete_cvar(l_mat[best_action], cut_probs, cvar_alpha)
+                            if l_mat is not None
+                            else 0.0
+                        )
+                        breaches_cvar = (
+                            cvar_limit_val is not None and inc_cut_cvar > cvar_limit_val + 1e-12
+                        )
+                        flips_incumbent = cut_eu[cut_best] > cut_eu[best_action] + 1e-12
+                        if not plausible:
+                            classification = "out_of_uncertainty_set"
+                            implausible_cuts.append(cut_id)
+                        elif flips_incumbent or breaches_cvar:
+                            classification = "active_separating_cut"
+                            active_cuts.append(cut_id)
+                        else:
+                            classification = "redundant_shallow_cut"
+                            redundant_cuts.append(cut_id)
+                        evaluated_cuts.append(
+                            {
+                                "id": cut_id,
+                                "plausible": plausible,
+                                "incumbent_action": best_action,
+                                "cut_optimal_action": cut_best,
+                                "incumbent_cut_utility": round(cut_eu[best_action], 6),
+                                "best_cut_utility": round(cut_eu[cut_best], 6),
+                                "breaches_cvar_limit": breaches_cvar,
+                                "classification": classification,
+                            }
+                        )
+                    cutting_planes = {
+                        "evaluated_cuts": evaluated_cuts,
+                        "active_separating_cuts": active_cuts,
+                        "redundant_shallow_cuts": redundant_cuts,
+                        "out_of_uncertainty_set_cuts": implausible_cuts,
+                    }
+                    if (
+                        evaluated_cuts
+                        and evpi > 1e-9
+                        and not active_cuts
+                        and residuals.get("r_a") == 0
+                    ):
+                        errors.append(
+                            "decision-state.json: r_a cannot be 0 when EVPI > 0 and all modeled adversarial_cuts are redundant shallow or implausible cuts"
+                        )
+
+    # 4. Research moves, Coupled Joint-Block Moves (BCD), Trust-Region Step Rejection & Proximal Pivot
     raw_moves = raw.get("research_moves", [])
     evaluated_moves: list[dict[str, object]] = []
     if not isinstance(raw_moves, list):
@@ -5278,13 +5589,155 @@ def evaluate_decision_state(
                 }
             )
 
-    desk_moves = [m for m in evaluated_moves if m["kind"] == "desk"]
+    raw_joint_moves = raw.get("joint_moves", [])
+    evaluated_joint_moves: list[dict[str, object]] = []
+    if raw_joint_moves is not None:
+        if not isinstance(raw_joint_moves, list):
+            errors.append("decision-state.json: joint_moves must be a list")
+        else:
+            for idx, jmove in enumerate(raw_joint_moves):
+                if not isinstance(jmove, dict):
+                    errors.append(f"decision-state.json: joint_moves[{idx}] must be an object")
+                    continue
+                j_id = str(jmove.get("id") or jmove.get("name") or f"joint_move_{idx + 1}")
+                blocks = jmove.get("blocks")
+                if (
+                    not isinstance(blocks, list)
+                    or len(set(str(b) for b in blocks)) < 2
+                    or not all(isinstance(b, str) and b in RESIDUAL_KEYS for b in blocks)
+                ):
+                    errors.append(
+                        f"decision-state.json: joint_moves['{j_id}'].blocks must list at least 2 distinct residual keys (r_q..r_j)"
+                    )
+                    continue
+                j_evsi = jmove.get("evsi")
+                j_cost = jmove.get("cost")
+                if isinstance(j_evsi, bool) or not isinstance(j_evsi, (int, float)) or not math.isfinite(float(j_evsi)) or float(j_evsi) < 0.0:
+                    errors.append(f"decision-state.json: joint_moves['{j_id}'].evsi must be a non-negative number")
+                    continue
+                if isinstance(j_cost, bool) or not isinstance(j_cost, (int, float)) or not math.isfinite(float(j_cost)) or float(j_cost) < 0.0:
+                    errors.append(f"decision-state.json: joint_moves['{j_id}'].cost must be a non-negative number")
+                    continue
+                raw_jtc = jmove.get("time_cost", 0.0)
+                if isinstance(raw_jtc, bool) or not isinstance(raw_jtc, (int, float)) or not math.isfinite(float(raw_jtc)) or float(raw_jtc) < 0.0:
+                    errors.append(f"decision-state.json: joint_moves['{j_id}'].time_cost must be a non-negative number")
+                    continue
+                j_kind = str(jmove.get("kind") or "desk").strip().lower()
+                if j_kind not in {"desk", "external"}:
+                    errors.append(f"decision-state.json: joint_moves['{j_id}'].kind must be 'desk' or 'external'")
+                    continue
+                j_nv = float(j_evsi) - float(j_cost) - float(raw_jtc)
+                evaluated_joint_moves.append(
+                    {
+                        "id": j_id,
+                        "blocks": [str(b) for b in blocks],
+                        "kind": j_kind,
+                        "evsi": round(float(j_evsi), 6),
+                        "cost": round(float(j_cost), 6),
+                        "time_cost": round(float(raw_jtc), 6),
+                        "net_value": round(j_nv, 6),
+                    }
+                )
+
+    single_desk_moves = [m for m in evaluated_moves if m["kind"] == "desk"]
+    joint_desk_moves = [m for m in evaluated_joint_moves if m["kind"] == "desk"]
+    desk_moves = single_desk_moves + joint_desk_moves
+    sup_single_desk_nv = max((float(m["net_value"]) for m in single_desk_moves), default=0.0)
+    sup_joint_desk_nv = max((float(m["net_value"]) for m in joint_desk_moves), default=0.0)
+    coupled_deadlock_unlocked = bool(
+        joint_desk_moves and sup_single_desk_nv <= 1e-12 and sup_joint_desk_nv > 1e-12
+    )
     sup_desk_nv = max((float(m["net_value"]) for m in desk_moves), default=0.0)
     best_desk_move = (
         max(desk_moves, key=lambda m: float(m["net_value"]))["id"]
         if desk_moves
         else None
     )
+
+    trust_region_summary: dict[str, object] | None = None
+    raw_tr = raw.get("trust_region")
+    if raw_tr is not None:
+        if not isinstance(raw_tr, dict):
+            errors.append("decision-state.json: trust_region must be an object")
+        else:
+            pred_g = raw_tr.get("predicted_gain")
+            act_g = raw_tr.get("actual_gain")
+            eta_1 = raw_tr.get("acceptance_threshold", 0.1)
+            prior_rad = raw_tr.get("prior_radius", 2.0)
+            shrink = raw_tr.get("shrink_factor", 0.5)
+            applied_shift = raw_tr.get("applied_belief_shift", 0.0)
+            tr_ok = True
+            if isinstance(pred_g, bool) or not isinstance(pred_g, (int, float)) or not math.isfinite(float(pred_g)) or float(pred_g) <= 0.0:
+                errors.append("decision-state.json: trust_region.predicted_gain must be a positive number")
+                tr_ok = False
+            if isinstance(act_g, bool) or not isinstance(act_g, (int, float)) or not math.isfinite(float(act_g)):
+                errors.append("decision-state.json: trust_region.actual_gain must be a finite number")
+                tr_ok = False
+            if isinstance(eta_1, bool) or not isinstance(eta_1, (int, float)) or not (0.0 < float(eta_1) <= 1.0):
+                errors.append("decision-state.json: trust_region.acceptance_threshold must be in (0.0, 1.0]")
+                tr_ok = False
+            if isinstance(prior_rad, bool) or not isinstance(prior_rad, (int, float)) or float(prior_rad) <= 0.0:
+                errors.append("decision-state.json: trust_region.prior_radius must be a positive number")
+                tr_ok = False
+            if isinstance(shrink, bool) or not isinstance(shrink, (int, float)) or not (0.0 < float(shrink) < 1.0):
+                errors.append("decision-state.json: trust_region.shrink_factor must be in (0.0, 1.0)")
+                tr_ok = False
+            if isinstance(applied_shift, bool) or not isinstance(applied_shift, (int, float)) or not math.isfinite(float(applied_shift)):
+                errors.append("decision-state.json: trust_region.applied_belief_shift must be a finite number")
+                tr_ok = False
+            if tr_ok:
+                rho_t = float(act_g) / float(pred_g)
+                accepted = (rho_t >= float(eta_1)) and (float(act_g) > 0.0)
+                updated_rad = float(prior_rad) if accepted else float(prior_rad) * float(shrink)
+                if not accepted and abs(float(applied_shift)) > 1e-12:
+                    errors.append(
+                        f"decision-state.json: trust_region rejected step (rho_t={rho_t:.4f} < {float(eta_1):.4f}) requires a null-step belief hold (applied_belief_shift must be 0)"
+                    )
+                elif accepted and abs(float(applied_shift)) > float(prior_rad) + 1e-12:
+                    errors.append(
+                        f"decision-state.json: trust_region.applied_belief_shift ({applied_shift}) exceeds prior_radius ({prior_rad})"
+                    )
+                trust_region_summary = {
+                    "predicted_gain": round(float(pred_g), 6),
+                    "actual_gain": round(float(act_g), 6),
+                    "gain_ratio": round(rho_t, 6),
+                    "acceptance_threshold": round(float(eta_1), 6),
+                    "step_accepted": accepted,
+                    "prior_radius": round(float(prior_rad), 6),
+                    "updated_radius": round(updated_rad, 6),
+                    "applied_belief_shift": round(float(applied_shift), 6),
+                }
+
+    proximal_pivot_summary: dict[str, object] | None = None
+    raw_prox = raw.get("proximal_pivot")
+    if raw_prox is not None:
+        if not isinstance(raw_prox, dict):
+            errors.append("decision-state.json: proximal_pivot must be an object")
+        else:
+            ev_gain = raw_prox.get("evidence_gain")
+            f_dist = raw_prox.get("frame_distance")
+            p_eta = raw_prox.get("proximal_eta", 0.5)
+            prox_ok = True
+            if isinstance(ev_gain, bool) or not isinstance(ev_gain, (int, float)) or not math.isfinite(float(ev_gain)):
+                errors.append("decision-state.json: proximal_pivot.evidence_gain must be a finite number")
+                prox_ok = False
+            if isinstance(f_dist, bool) or not isinstance(f_dist, (int, float)) or not math.isfinite(float(f_dist)) or float(f_dist) < 0.0:
+                errors.append("decision-state.json: proximal_pivot.frame_distance must be a non-negative number")
+                prox_ok = False
+            if isinstance(p_eta, bool) or not isinstance(p_eta, (int, float)) or not math.isfinite(float(p_eta)) or float(p_eta) <= 0.0:
+                errors.append("decision-state.json: proximal_pivot.proximal_eta must be a positive number")
+                prox_ok = False
+            if prox_ok:
+                prox_penalty = (float(f_dist) ** 2) / (2.0 * float(p_eta))
+                net_prox_gain = float(ev_gain) - prox_penalty
+                proximal_pivot_summary = {
+                    "evidence_gain": round(float(ev_gain), 6),
+                    "frame_distance": round(float(f_dist), 6),
+                    "proximal_eta": round(float(p_eta), 6),
+                    "proximal_penalty": round(prox_penalty, 6),
+                    "net_proximal_gain": round(net_prox_gain, 6),
+                    "pivot_justified": net_prox_gain > 1e-12,
+                }
 
     # 5. Registry provenance & calibration + rubric & strict lexicographic gate
     sources = safe_read_jsonl(survey_dir / "sources.jsonl")
@@ -5358,6 +5811,14 @@ def evaluate_decision_state(
                         errors.append(
                             f"decision-state.json: Decision cannot be Final while positive net-value desk move '{best_desk_move}' remains (NV={sup_desk_nv:.4f} > 0)"
                         )
+        if latest_decision == "Pivot" and proximal_pivot_summary is not None and not bool(proximal_pivot_summary["pivot_justified"]):
+            errors.append(
+                f"decision-state.json: Pivot decision fails proximal anti-chattering barrier (evidence_gain={proximal_pivot_summary['evidence_gain']} <= proximal_penalty={proximal_pivot_summary['proximal_penalty']})"
+            )
+        if residuals.get("r_e") == 0 and claims:
+            has_supported = any(str(c.get("status", "")).strip().lower() == "supported" for c in claims)
+            if not has_supported:
+                errors.append("decision-state.json: r_e cannot be 0 without at least one 'supported' claim in claims.jsonl")
 
     tier_1 = hard_constraints_pass
     tier_2 = (
@@ -5398,11 +5859,20 @@ def evaluate_decision_state(
         "max_desk_residual": max_desk_residual,
         "any_residual_at_3": any_residual_at_3,
         "phi": phi,
+        "augmented_chebyshev": augmented_chebyshev,
+        "chebyshev_rho": chebyshev_rho,
         "phi_weight_sensitivity": phi_bounds,
         "decision_metrics": decision_metrics,
+        "lagrangian_duality": lagrangian_duality,
+        "column_generation": column_generation,
+        "cutting_planes": cutting_planes,
         "research_moves": evaluated_moves,
+        "joint_moves": evaluated_joint_moves,
+        "coupled_deadlock_unlocked": coupled_deadlock_unlocked,
         "sup_desk_net_value": round(sup_desk_nv, 6),
         "best_desk_move": best_desk_move,
+        "trust_region": trust_region_summary,
+        "proximal_pivot": proximal_pivot_summary,
         "provenance": provenance,
         "claim_calibration": calibration,
         "latest_decision": latest_decision,
@@ -5439,7 +5909,7 @@ def compute_state_command(args: argparse.Namespace) -> None:
             print(f"- Feasible actions F(C): {', '.join(summary['feasible_actions']) or 'none'} (hard_constraints_pass={summary['hard_constraints_pass']})")
             print(
                 f"- Residuals: max={summary['max_residual']}, max_desk={summary['max_desk_residual']}, "
-                f"Phi={summary['phi']}, sensitivity={summary['phi_weight_sensitivity']}"
+                f"Phi={summary['phi']}, Psi_aug={summary['augmented_chebyshev']}, sensitivity={summary['phi_weight_sensitivity']}"
             )
             metrics = summary.get("decision_metrics") or {}
             if isinstance(metrics, dict) and metrics:
@@ -5451,9 +5921,34 @@ def compute_state_command(args: argparse.Namespace) -> None:
                     print(f"- Maximin robust action: {metrics['maximin_robust_action']}")
                 if "sycophancy_regret" in metrics:
                     print(f"- Sycophancy regret Delta_syc: {metrics['sycophancy_regret']}")
+            duality = summary.get("lagrangian_duality") or {}
+            if isinstance(duality, dict) and duality.get("critical_switching_lambdas"):
+                switches_str = ", ".join(
+                    f"{sw['from_action']}->{sw['to_action']}@lambda={sw['lambda_crit']}"
+                    for sw in duality["critical_switching_lambdas"]
+                )
+                print(f"- Mean-CVaR switching multipliers: {switches_str}")
+            cols = summary.get("column_generation") or []
+            if isinstance(cols, list) and cols:
+                entering = [c["action"] for c in cols if isinstance(c, dict) and c.get("enter_restricted_master")]
+                print(f"- Column generation (entering RMP): {', '.join(entering) or 'none'}")
+            cuts = summary.get("cutting_planes") or {}
+            if isinstance(cuts, dict) and cuts.get("evaluated_cuts"):
+                print(
+                    f"- Cutting planes: active={len(cuts.get('active_separating_cuts', []))}, "
+                    f"shallow={len(cuts.get('redundant_shallow_cuts', []))}, "
+                    f"out_of_set={len(cuts.get('out_of_uncertainty_set_cuts', []))}"
+                )
+            tr = summary.get("trust_region")
+            if isinstance(tr, dict):
+                print(
+                    f"- Trust region: rho_t={tr['gain_ratio']}, accepted={tr['step_accepted']}, "
+                    f"radius={tr['prior_radius']}->{tr['updated_radius']}"
+                )
             print(
                 f"- Stopping net value: sup_desk_NV={summary['sup_desk_net_value']} "
-                f"(best_desk_move={summary['best_desk_move'] or 'none'})"
+                f"(best_desk_move={summary['best_desk_move'] or 'none'}, "
+                f"coupled_deadlock_unlocked={summary['coupled_deadlock_unlocked']})"
             )
             prov = summary["provenance"]
             if isinstance(prov, dict):
