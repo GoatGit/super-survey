@@ -1532,7 +1532,8 @@ def slugify(text: str) -> str:
     return text or "survey"
 
 
-def labels(language: str) -> dict[str, object]:
+@functools.lru_cache(maxsize=None)
+def _cached_labels(language: str) -> dict[str, object]:
     if language not in LANGUAGES:
         raise SystemExit(f"Unsupported language: {language}. Use one of: {', '.join(LANGUAGES)}")
     label = dict(LABELS[language])
@@ -1543,8 +1544,16 @@ def labels(language: str) -> dict[str, object]:
             for index, canonical_heading in enumerate(canonical_headings)
             if index < len(localized_headings)
         }
-        label[schema_key] = [localized_by_canonical.get(heading, heading) for heading in canonical_headings]
+        label[schema_key] = tuple(localized_by_canonical.get(heading, heading) for heading in canonical_headings)
     return label
+
+
+def labels(language: str) -> dict[str, object]:
+    cached = _cached_labels(language)
+    out = dict(cached)
+    for schema_key in SECTION_SCHEMAS:
+        out[schema_key] = list(cached[schema_key])  # type: ignore[arg-type]
+    return out
 
 
 def residual_gate_template(language: str) -> str:
@@ -1753,21 +1762,40 @@ def write_once(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
+_EMPTY_ITEM_RE = re.compile(r"-\s*(Status|Notes|Option [A-Z]|Round \d+):\s*")
+_META_ITEM_RE = re.compile(
+    r"-\s*(Mode|Minimum Sources|Minimum Claims|Minimum Evidence Items|Target Report Length|Quality Gate|Registry):.*"
+)
+_DASH_CELL_RE = re.compile(r"-+")
+
+
+@functools.lru_cache(maxsize=512)
+def _heading_pattern(heading: str) -> re.Pattern[str]:
+    return re.compile(rf"^## {re.escape(heading)}[ \t]*\r?$", flags=re.MULTILINE)
+
+
+@functools.lru_cache(maxsize=512)
+def _section_body_pattern(heading: str) -> re.Pattern[str]:
+    return re.compile(rf"^## {re.escape(heading)}[ \t]*(?:\r?\n|\Z)(?P<body>.*?)(?=^## |\Z)", flags=re.MULTILINE | re.DOTALL)
+
+
 def has_heading(text: str, heading: str) -> bool:
-    return re.search(rf"^## {re.escape(heading)}\s*$", text, flags=re.MULTILINE) is not None
+    return _heading_pattern(heading).search(text) is not None
+
+
+@functools.lru_cache(maxsize=None)
+def _placeholder_values_frozen(language: str) -> frozenset[str]:
+    label = _cached_labels(language)
+    return frozenset(("", "-", str(label["empty"]).strip(), str(label["confidence"]), str(label["decision"]), str(label["strength"]), str(label["verdict"])))
 
 
 def placeholder_values(language: str) -> set[str]:
-    label = labels(language)
-    return {
-        "",
-        "-",
-        label["empty"].strip(),
-        str(label["confidence"]),
-        str(label["decision"]),
-        str(label["strength"]),
-        str(label["verdict"]),
-    }
+    return set(_placeholder_values_frozen(language))
+
+
+@functools.lru_cache(maxsize=None)
+def _dependency_markers(language: str) -> tuple[str, ...]:
+    return tuple(str(m) for m in _cached_labels(language).get("artifact_dependency_markers", ()))  # type: ignore[union-attr]
 
 
 QUICK_ROUND_TEMPLATE_NOTES = (
@@ -1835,38 +1863,46 @@ def structural_values(language: str) -> frozenset[str]:
     return frozenset(values)
 
 
+@functools.lru_cache(maxsize=None)
+def _ignored_table_cells(language: str) -> frozenset[str]:
+    return _placeholder_values_frozen(language) | structural_values(language)
+
+
 def is_substantive_line(line: str, language: str) -> bool:
     stripped = line.strip()
-    placeholders = placeholder_values(language)
-    if not stripped or stripped.startswith("#") or stripped in placeholders:
+    if not stripped or stripped[0] == "#" or stripped in _placeholder_values_frozen(language):
         return False
-    dependency_candidate = stripped[2:].strip() if stripped.startswith("- ") else stripped
-    for marker in labels(language).get("artifact_dependency_markers", []):
-        if dependency_candidate.startswith(str(marker)):
-            return False
-    if stripped in structural_values(language):
+    is_bullet = stripped.startswith("- ")
+    candidate = stripped[2:].strip() if is_bullet else stripped
+    markers = _dependency_markers(language)
+    if markers and candidate.startswith(markers):
         return False
-    if stripped.startswith("- ") and stripped[2:].strip() in structural_values(language):
+    struct_vals = structural_values(language)
+    if stripped in struct_vals or (is_bullet and candidate in struct_vals):
         return False
-    if re.fullmatch(r"-\s*(Status|Notes|Option [A-Z]|Round \d+):\s*", stripped):
+    if stripped[0] == "-" and (_EMPTY_ITEM_RE.fullmatch(stripped) or _META_ITEM_RE.fullmatch(stripped)):
         return False
-    if re.fullmatch(
-        r"-\s*(Mode|Minimum Sources|Minimum Claims|Minimum Evidence Items|Target Report Length|Quality Gate|Registry):.*",
-        stripped,
-    ):
-        return False
-    if stripped.startswith("|") and stripped.endswith("|"):
+    if stripped[0] == "|" and stripped[-1] == "|":
         cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if cells and all(re.fullmatch(r"-+", cell) for cell in cells):
+        if cells and all(_DASH_CELL_RE.fullmatch(cell) for cell in cells):
             return False
-        ignored = placeholders | structural_values(language)
+        ignored = _ignored_table_cells(language)
         return any(cell not in ignored for cell in cells)
     return True
 
 
+def _text_has_substance(text: str, language: str) -> bool:
+    found = False
+    for line in text.splitlines():
+        if is_substantive_line(line, language):
+            if found:
+                return True
+            found = True
+    return False
+
+
 def file_has_substance(path: Path, language: str) -> bool:
-    text = path.read_text(encoding="utf-8")
-    return sum(1 for line in text.splitlines() if is_substantive_line(line, language)) > 1
+    return _text_has_substance(path.read_text(encoding="utf-8"), language)
 
 
 def substantive_line_count(path: Path, language: str) -> int:
@@ -1875,14 +1911,8 @@ def substantive_line_count(path: Path, language: str) -> int:
 
 
 def section_body(text: str, heading: str) -> str | None:
-    match = re.search(
-        rf"^## {re.escape(heading)}\s*$\n(?P<body>.*?)(?=^## |\Z)",
-        text,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if not match:
-        return None
-    return match.group("body")
+    match = _section_body_pattern(heading).search(text)
+    return match.group("body") if match else None
 
 
 def required_report_headings(label: dict[str, object], schema_version: int) -> list[str]:
@@ -4223,13 +4253,13 @@ def check_required_file(errors: list[str], path: Path, headings: list[str], lang
         return
     text = path.read_text(encoding="utf-8")
     for heading in headings:
-        if not has_heading(text, heading):
+        body = section_body(text, heading)
+        if body is None:
             errors.append(f"{path.name}: missing heading '## {heading}'")
             continue
-        body = section_body(text, heading)
-        if body is not None and not any(is_substantive_line(line, language) for line in body.splitlines()):
+        if not any(is_substantive_line(line, language) for line in body.splitlines()):
             errors.append(f"{path.name}: section '## {heading}' appears to be empty")
-    if not file_has_substance(path, language):
+    if not _text_has_substance(text, language):
         errors.append(f"{path.name}: appears to be only an empty template")
 
 
@@ -4951,15 +4981,19 @@ def compute_discrete_cvar(losses: list[float], probs: list[float], alpha: float)
     paired = sorted(zip(losses, probs), key=lambda pair: pair[0])
     cum = 0.0
     acc = 0.0
+    max_pos_loss: float | None = None
     for loss, prob in paired:
         if prob <= 0.0:
             continue
+        max_pos_loss = loss
         prev = cum
         cum += prob
         overlap = max(0.0, cum - max(prev, alpha))
         if overlap > 0.0:
             acc += overlap * loss
-    return acc / tail_mass if tail_mass > 0.0 else paired[-1][0]
+    if tail_mass <= 0.0:
+        return max_pos_loss if max_pos_loss is not None else 0.0
+    return acc / tail_mass
 
 
 def compute_weight_perturbation_bounds(
