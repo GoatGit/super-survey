@@ -89,7 +89,7 @@ Before choosing, also check:
 - Constraint-specific recommendation branches: does the best action differ by user state, budget, horizon, reversibility, or risk tolerance?
 - Most conclusion-changing variable: what single variable would most change the next decision if updated?
 
-The `Decision` section's first non-empty line must be exactly one raw label: `Keep`, `Narrow`, `Pivot`, `Kill`, or `Final` (or the selected language equivalent). Put explanation in the surrounding sections, not on the decision line.
+The `Decision` section's first non-empty line must be exactly one canonical English raw label: `Keep`, `Narrow`, `Pivot`, `Kill`, or `Final`. Put localized translation or explanation after that line, not on the decision line.
 
 ## Step 4: Generate Next Target
 

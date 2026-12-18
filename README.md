@@ -57,6 +57,7 @@ surveys/YYYY-MM-DD-topic-slug/
 ├── claims.jsonl
 ├── evidence.jsonl
 ├── index.md
+├── decision-state.json    # optional; deterministic optimization & gate audit state
 ├── report.md              # final-only; created after the stop gate passes
 └── .super-survey.json
 ```
@@ -106,6 +107,7 @@ python3 scripts/survey_round.py brainstorm surveys/2026-06-13-ai-recruiting-agen
 python3 scripts/survey_round.py redteam surveys/2026-06-13-ai-recruiting-agent 1
 python3 scripts/survey_round.py synthesis surveys/2026-06-13-ai-recruiting-agent 1
 python3 scripts/survey_round.py evolve surveys/2026-06-13-ai-recruiting-agent 1
+python3 scripts/survey_round.py compute-state surveys/2026-06-13-ai-recruiting-agent
 python3 scripts/survey_round.py check surveys/2026-06-13-ai-recruiting-agent
 python3 scripts/survey_round.py finalize-report surveys/2026-06-13-ai-recruiting-agent
 python3 scripts/survey_round.py check-final surveys/2026-06-13-ai-recruiting-agent
@@ -130,6 +132,8 @@ Command meanings:
 - `finalize-report`: creates `report.md` only after the latest evolver decision is `Final` or `Kill` and the finalization readiness gates pass.
 - `check-final`: runs the same checks plus final `report.md`, prose-first report rules, the mode-specific quality score recorded in `index.md`, residual and hard-constraint gates, and the requirement that the latest raw evolver decision is `Final` or `Kill`.
 - `upgrade-report`: appends the full report schema to an older report. Older six-section reports are readable but do not pass the final gate; after upgrading, fill the new sections.
+- `recommend-mode`: recommends `quick`, `standard`, or `deep` from `--text`, `--file`, or a topic string while preventing high-stakes requests from downgrading to `quick`.
+- `compute-state`: deterministically evaluates optional `decision-state.json` (feasible set `F(C)`, `EVPI`, `CVaR`, Mean–CVaR switching multipliers, Minimax Regret, complementary slackness, column generation, cutting planes, trust-region steps, coupled joint-block `NV(d)`, provenance clustering, Brier/ECE calibration, and four-tier lexicographic gates).
 - `validate-evidence`: narrow debugging command for `sources.jsonl`, `claims.jsonl`, and `evidence.jsonl`; normal round validation uses `check` / `check-final`.
 
 When the latest decision is `Keep`, `Narrow`, or `Pivot`, `check` can pass with a continuation warning so the next round can proceed without forcing a premature `Kill`. Round numbers must be positive integers.
@@ -266,7 +270,7 @@ The final quality gate in `index.md` must show the anti-sycophancy / objective-f
 
 Mode thresholds are hard gates: `quick >=80`, `standard >=90`, and `deep >=95`. A final report below the selected threshold must continue another round focused on the weakest dimensions. The helper uses only the raw evolver decision, score threshold, residual gate, and hard-constraint gate for stopping; it does not parse report prose such as "future disclosure" or "external validation" as a stopping rule.
 
-The residual vector is the operational version of the paper's residual-driven evidence iteration. `r_q` tracks question framing, `r_c` constraints, `r_e` evidence, `r_h` hypotheses, `r_a` adversarial testing, `r_s` sensitivity, and `r_j` actionability. Any residual at `3` is a decision-level gap. Continue when a concrete desk-research move can reduce that gap and its VOI is greater than cost. Move to final reporting only when no residual remains at `3`, hard constraints pass, and the remaining desk-research VOI is below cost.
+The residual vector is the operational version of the paper's residual-driven evidence iteration. `r_q` tracks question framing, `r_c` constraints, `r_e` evidence, `r_h` hypotheses, `r_a` adversarial testing, `r_s` sensitivity, and `r_j` actionability. On the `0–3` ordinal scale, `2` marks a decision-level gap and `3` marks a severe blocking gap. Continue when a concrete desk-research move can reduce a blocking or decision-level gap and its VOI is greater than cost. Move to final reporting under strict lexicographic gating only when hard constraints pass, `r_q <= 1`, no residual remains at `3`, remaining desk-research VOI is below cost, and the final quality score meets the mode threshold (or calibrated override).
 
 The raw evolver decision is a machine-readable line, not localized prose. In every language, the first non-empty line under the decision heading must be exactly `Keep`, `Narrow`, `Pivot`, `Kill`, or `Final`; put translation or explanation after that line.
 
@@ -342,6 +346,7 @@ The project intentionally keeps runtime dependencies to the Python standard libr
 ```text
 SKILL.md                         # agent skill instructions
 scripts/survey_round.py           # survey artifact generator and validator
+references/artifact-contracts.md  # detailed per-stage artifact contracts
 references/lightweight-evolver.md # evolver process reference
 references/research-quality.md    # evidence and quality reference
 agents/openai.yaml                # skill UI metadata

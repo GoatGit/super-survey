@@ -3995,6 +3995,290 @@ Sources were checked during this round and remain directional.
         self.assertAlmostEqual(p_payload["trust_region"]["updated_radius"], 1.0, places=6)
         self.assertTrue(p_payload["proximal_pivot"]["pivot_justified"])
 
+    def test_multi_round_check_final_allows_earlier_round_blocking_residuals_and_hard_constraints(self) -> None:
+        survey_dir = self.init_round(topic="Multi Round Convergence")
+        self._write_substantive_required_files(
+            survey_dir,
+            include_report=True,
+            report_score=93,
+            evolver_decision="Final.",
+            evolver_evidence_needed="Only external user interviews remain.",
+        )
+        for suffix in ("evidence-plan", "research", "brainstorm", "redteam", "synthesis", "evolver"):
+            src = (survey_dir / f"01-{suffix}.md").read_text(encoding="utf-8")
+            (survey_dir / f"02-{suffix}.md").write_text(src.replace("Round 1", "Round 2"), encoding="utf-8")
+
+        r1_evolver = (
+            (survey_dir / "01-evolver.md")
+            .read_text(encoding="utf-8")
+            .replace("Final.", "Keep.")
+            .replace("r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0", "r_q=0, r_c=1, r_e=3, r_h=1, r_a=1, r_s=1, r_j=0")
+            .replace("Any residual at 3: no.", "Any residual at 3: yes.")
+            .replace("VOI greater than cost: no.", "VOI greater than cost: yes.")
+            .replace("Hard constraints satisfied: yes.", "Hard constraints satisfied: no.")
+        )
+        (survey_dir / "01-evolver.md").write_text(r1_evolver, encoding="utf-8")
+
+        passed = run_cli("check-final", str(survey_dir))
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+
+        # Latest round still must satisfy all final gates
+        r2_path = survey_dir / "02-evolver.md"
+        r2_path.write_text(
+            r2_path.read_text(encoding="utf-8")
+            .replace("r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0", "r_q=0, r_c=1, r_e=3, r_h=1, r_a=1, r_s=1, r_j=0")
+            .replace("Any residual at 3: no.", "Any residual at 3: yes."),
+            encoding="utf-8",
+        )
+        blocked = run_cli("check-final", str(survey_dir))
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("02-evolver.md: final decision cannot pass with any residual at 3", blocked.stdout)
+
+    def test_multi_round_framework_refinement_applies_to_later_rounds_without_breaking_round_1(self) -> None:
+        survey_dir = self.init_round(topic="Multi Round Refinement")
+        self._write_substantive_required_files(
+            survey_dir,
+            include_report=False,
+            evolver_decision="Final.",
+            evolver_evidence_needed="No desk-research target remains.",
+        )
+        for suffix in ("evidence-plan", "research", "brainstorm", "redteam", "synthesis", "evolver"):
+            src = (survey_dir / f"01-{suffix}.md").read_text(encoding="utf-8")
+            src2 = src.replace(
+                "### Implementation Difficulty",
+                "### Regulatory Veto\nEvidence and judgment on the newly added regulatory veto dimension.\n\n### Implementation Difficulty",
+            )
+            (survey_dir / f"02-{suffix}.md").write_text(src2.replace("Round 1", "Round 2"), encoding="utf-8")
+            (survey_dir / f"03-{suffix}.md").write_text(src2.replace("Round 1", "Round 3"), encoding="utf-8")
+
+        index_path = survey_dir / "index.md"
+        index_text = index_path.read_text(encoding="utf-8").replace(
+            "Current dimensions: user pain, workflow frequency, willingness to pay, policy constraints, substitutes, distribution, and implementation difficulty.",
+            "Current dimensions: user pain, workflow frequency, willingness to pay, policy constraints, substitutes, distribution, implementation difficulty, regulatory veto.\n"
+            "Effective from round: 2.",
+        )
+        index_path.write_text(index_text, encoding="utf-8")
+
+        passed = run_cli("check", str(survey_dir))
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+
+        # Round 2 missing the newly effective dimension must fail
+        r2_research = survey_dir / "02-research.md"
+        r2_research.write_text(
+            r2_research.read_text(encoding="utf-8").replace("### Regulatory Veto\nEvidence and judgment on the newly added regulatory veto dimension.\n\n", ""),
+            encoding="utf-8",
+        )
+        failed = run_cli("check", str(survey_dir))
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("02-research.md: Framework Coverage must include subheadings for framework dimensions: regulatory veto", failed.stdout)
+
+    def test_decision_state_resource_cvar_feasible_actions_leave_one_out_binding_and_nonconvex_gap(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_survey_dir(topic="Leave One Out Binding")
+        state = {
+            "actions": ["A_high_R1", "B_mid_R2", "C_feasible"],
+            "hard_constraints": {"ok": 1},
+            "resource_constraints": {
+                "R1": {"limit": 100.0, "usage": {"A_high_R1": 200.0, "B_mid_R2": 50.0, "C_feasible": 50.0}},
+                "R2": {"limit": 80.0, "usage": {"A_high_R1": 10.0, "B_mid_R2": 90.0, "C_feasible": 50.0}},
+                "R3_slack": {"limit": 500.0, "usage": {"A_high_R1": 10.0, "B_mid_R2": 20.0, "C_feasible": 30.0}},
+            },
+            "scenarios": ["bull", "bear"],
+            "scenario_probs": {"bull": 0.5, "bear": 0.5},
+            "utility_matrix": {
+                "A_high_R1": {"bull": 150.0, "bear": 50.0},
+                "B_mid_R2": {"bull": 110.0, "bear": 50.0},
+                "C_feasible": {"bull": 60.0, "bear": 40.0},
+            },
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+        }
+        (survey_dir / "decision-state.json").write_text(json.dumps(state), encoding="utf-8")
+        summary, errors = module.evaluate_decision_state(survey_dir, "standard", "en", final=False)
+        self.assertEqual(errors, [])
+        self.assertEqual(summary["feasible_actions"], ["C_feasible"])
+        self.assertEqual(summary["base_feasible_actions"], ["A_high_R1", "B_mid_R2", "C_feasible"])
+        frontier_actions = [item["action"] for item in summary["lagrangian_duality"]["mean_cvar_frontier"]]
+        self.assertEqual(frontier_actions, ["C_feasible"])
+        c_status = summary["lagrangian_duality"]["constraint_status"]
+        self.assertEqual(c_status["R1"]["status"], "binding")
+        self.assertEqual(c_status["R2"]["status"], "binding")
+        self.assertFalse(c_status["R2"]["complementary_slackness_zero_voi"])
+        self.assertEqual(c_status["R3_slack"]["status"], "slack")
+        self.assertTrue(c_status["R3_slack"]["complementary_slackness_zero_voi"])
+
+        # Non-convex interior action optimal under cvar_limit reports duality gap instead of 0.0 shadow price
+        nonconvex_state = {
+            "actions": ["aggressive", "nonconvex_mid", "safe"],
+            "hard_constraints": {"ok": 1},
+            "scenarios": ["bull", "base", "bear"],
+            "scenario_probs": {"bull": 0.3, "base": 0.5, "bear": 0.2},
+            "utility_matrix": {
+                "aggressive": {"bull": 110.0, "base": 50.0, "bear": -40.0},
+                "nonconvex_mid": {"bull": 30.0, "base": 15.2, "bear": -8.0},
+                "safe": {"bull": 5.0, "base": 6.0, "bear": 2.5},
+            },
+            "cvar_alpha": 0.8,
+            "cvar_limit": 15.0,
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+        }
+        (survey_dir / "decision-state.json").write_text(json.dumps(nonconvex_state), encoding="utf-8")
+        nc_summary, nc_errors = module.evaluate_decision_state(survey_dir, "standard", "en", final=False)
+        self.assertEqual(nc_errors, [])
+        self.assertEqual(nc_summary["decision_metrics"]["bayes_optimal_action"], "nonconvex_mid")
+        cvar_status = nc_summary["lagrangian_duality"]["constraint_status"]["cvar_limit"]
+        self.assertEqual(cvar_status["status"], "binding")
+        self.assertIsNone(cvar_status["supporting_shadow_price"])
+        self.assertTrue(cvar_status["nonconvex_duality_gap"])
+
+    def test_decision_state_validates_time_delay_rate_boolean_plausible_and_oracle_prereqs(self) -> None:
+        module = load_survey_round_module()
+        survey_dir = self.init_survey_dir(topic="Input Validation")
+        bad_state = {
+            "actions": ["act", "wait"],
+            "hard_constraints": {"ok": 1},
+            "scenarios": ["bull", "bear"],
+            "scenario_probs": {"bull": 0.6, "bear": 0.4},
+            "utility_matrix": {"act": {"bull": 100.0, "bear": -50.0}, "wait": {"bull": 0.0, "bear": 10.0}},
+            "adversarial_cuts": [{"id": "fake_cut", "plausible": "false", "scenario": "bear"}],
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+            "research_moves": [
+                {"id": "bad_str_time", "kind": "desk", "evsi": 1.0, "cost": 2.0, "time": "not_a_number", "delay_rate": 1.0},
+                {"id": "neg_time", "kind": "desk", "evsi": 1.0, "cost": 2.0, "time": -5.0, "delay_rate": 1.0},
+            ],
+        }
+        (survey_dir / "decision-state.json").write_text(json.dumps(bad_state), encoding="utf-8")
+        _summary, errors = module.evaluate_decision_state(survey_dir, "standard", "en", final=False)
+        self.assertTrue(any("adversarial_cuts['fake_cut'].plausible must be a boolean" in e for e in errors), errors)
+        self.assertTrue(any("research_moves['bad_str_time'].time must be a non-negative number" in e for e in errors), errors)
+        self.assertTrue(any("research_moves['neg_time'].time must be a non-negative number" in e for e in errors), errors)
+
+        # Missing scenario_probs with adversarial_cuts / candidate_columns must report schema errors
+        missing_probs_state = {
+            "actions": ["act", "wait"],
+            "hard_constraints": {"ok": 1},
+            "scenarios": ["bull", "bear"],
+            "utility_matrix": {"act": [10.0, -5.0], "wait": [1.0, 1.0]},
+            "candidate_columns": {"hedge": [5.0, 2.0]},
+            "adversarial_cuts": [{"id": "c1", "scenario": "bear"}],
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 1, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+        }
+        (survey_dir / "decision-state.json").write_text(json.dumps(missing_probs_state), encoding="utf-8")
+        _summary2, errors2 = module.evaluate_decision_state(survey_dir, "standard", "en", final=False)
+        self.assertTrue(any("candidate_columns requires" in e for e in errors2), errors2)
+        self.assertTrue(any("adversarial_cuts requires" in e for e in errors2), errors2)
+
+    def test_residual_and_yes_no_parsers_handle_urls_slashes_and_word_boundaries(self) -> None:
+        module = load_survey_round_module()
+        body = (
+            "### Market\n"
+            "Prior round had error_e=0 and var_q=0; r_e=1 was expected before counterevidence arrived.\n\n"
+            "Residual vector r_q/r_c/r_e/r_h/r_a/r_s/r_j (0-3): r_q=0, r_c=1, r_e=3, r_h=1, r_a=1, r_s=1, r_j=0.\n"
+            "VOI greater than cost: no (only interviews/experiments remain).\n"
+            "Hard constraints satisfied: yes (verified at https://example.com/tos).\n"
+            "Residual gate status: pass (see 02-evolver.md).\n"
+        )
+        parsed = module.parse_residual_vector(body)
+        self.assertEqual(parsed["r_e"], 3)
+        self.assertEqual(parsed["r_q"], 0)
+        self.assertTrue(module.body_has_no_any(body, module.VOI_GREATER_THAN_COST_LABELS))
+        self.assertTrue(module.body_has_yes_any(body, module.HARD_CONSTRAINTS_SATISFIED_LABELS))
+        self.assertTrue(module.body_has_status_any(body, module.RESIDUAL_GATE_STATUS_LABELS, "pass"))
+
+        placeholder_body = (
+            "VOI greater than cost: yes / no\n"
+            "Hard constraints satisfied: yes / no\n"
+            "Residual gate status: pass / fail / pending\n"
+        )
+        self.assertFalse(module.body_has_yes_any(placeholder_body, module.VOI_GREATER_THAN_COST_LABELS))
+        self.assertFalse(module.body_has_no_any(placeholder_body, module.VOI_GREATER_THAN_COST_LABELS))
+        self.assertFalse(module.body_has_status_any(placeholder_body, module.RESIDUAL_GATE_STATUS_LABELS, "pass"))
+
+    def test_cjk_framework_dimension_splitting_preserves_in_word_characters(self) -> None:
+        module = load_survey_round_module()
+        zh = module.extract_framework_dimensions_from_body(
+            "核心维度包括市场规模、产品普及率、合规和隐私、碳中和。"
+        )
+        self.assertEqual(zh, ["市场规模", "产品普及率", "合规和隐私", "碳中和"])
+        ja = module.extract_framework_dimensions_from_body(
+            "網羅すべき次元: コストとリスク、パフォーマンス、ひと・組織。"
+        )
+        self.assertEqual(ja, ["コストとリスク", "パフォーマンス", "ひと・組織"])
+
+    def test_report_standalone_citations_ignore_domain_terms_while_blocking_registered_ids(self) -> None:
+        module = load_survey_round_module()
+        registered = {"C1", "C2", "E1", "E2", "E3"}
+        clean_prose = (
+            "Microsoft 365 E3 and E5 plans compete with Google Workspace. "
+            "COMAC C919 and AWS C7 instances are unrelated to registry citations. "
+            "Evidence level E2 confirms CEFR C1 fluency."
+        )
+        self.assertEqual(module.unresolved_registry_citation_ids(clean_prose, registered_ids=registered), [])
+        leaked_prose = "Users repeat this workflow across portals (C1/E1) and see E2 for pricing."
+        self.assertEqual(module.unresolved_registry_citation_ids(leaked_prose, registered_ids=registered), ["C1", "E1", "E2"])
+
+    def test_finalize_report_validates_quick_split_evolver_and_decision_state_tiers_1_to_3(self) -> None:
+        module = load_survey_round_module()
+        # 1. Quick mode using split artifacts validates 01-evolver.md
+        quick_split = self.init_round(mode="quick", topic="Quick Split Finalize")
+        (quick_split / "01-round.md").unlink()
+        self._write_substantive_required_files(
+            quick_split,
+            include_report=False,
+            evolver_decision="Final.",
+            evolver_evidence_needed="None.",
+        )
+        ev_path = quick_split / "01-evolver.md"
+        ev_path.write_text(
+            ev_path.read_text(encoding="utf-8").replace("VOI greater than cost: no.", "VOI greater than cost: yes."),
+            encoding="utf-8",
+        )
+        errs: list[str] = []
+        module.validate_finalization_readiness(errs, quick_split, "quick", module.labels("en"))
+        self.assertTrue(any("Decision cannot be Final while 'VOI greater than cost: yes'" in e for e in errs), errs)
+
+        # 2. decision-state.json Tier 2 desk residual violation blocks finalize-report before creating report.md
+        std_dir = self.init_round(topic="Desk Tier2 Finalize Block")
+        self._write_substantive_required_files(
+            std_dir,
+            include_report=False,
+            report_score=94,
+            evolver_decision="Final.",
+            evolver_evidence_needed="None.",
+        )
+        for fname in ("index.md", "01-evolver.md"):
+            fpath = std_dir / fname
+            fpath.write_text(
+                fpath.read_text(encoding="utf-8")
+                .replace("r_q=0, r_c=1, r_e=1, r_h=1, r_a=1, r_s=1, r_j=0", "r_q=0, r_c=1, r_e=2, r_h=1, r_a=1, r_s=1, r_j=0")
+                .replace("Highest residual: 1.", "Highest residual: 2."),
+                encoding="utf-8",
+            )
+        ds = {
+            "actions": ["a", "b"],
+            "hard_constraints": {"ok": 1},
+            "residuals": {"r_q": 0, "r_c": 1, "r_e": 2, "r_h": 1, "r_a": 1, "r_s": 1, "r_j": 0},
+            "desk_residual_keys": ["r_q", "r_c", "r_e", "r_a", "r_s", "r_j"],
+            "tau_desk": 1,
+            "research_moves": [],
+        }
+        (std_dir / "decision-state.json").write_text(json.dumps(ds), encoding="utf-8")
+        fin = run_cli("finalize-report", str(std_dir))
+        self.assertEqual(fin.returncode, 1)
+        self.assertIn("finalize-report blocked at tier_2_residual_ceiling", fin.stdout)
+        self.assertFalse((std_dir / "report.md").exists())
+
+    def test_docs_and_evolver_probes_stay_aligned_across_languages(self) -> None:
+        module = load_survey_round_module()
+        evolver_ref = (ROOT / "references" / "lightweight-evolver.md").read_text(encoding="utf-8")
+        self.assertNotIn("selected language equivalent", evolver_ref)
+        for lang in ("en", "zh", "ja"):
+            self.assertEqual(len(module.labels(lang)["probes"]), 11)
+        for readme_name in ("README.md", "README.zh-CN.md", "README.ja.md"):
+            text = (ROOT / readme_name).read_text(encoding="utf-8")
+            self.assertIn("compute-state", text, readme_name)
+            self.assertIn("decision-state.json", text, readme_name)
+            self.assertIn("artifact-contracts.md", text, readme_name)
+
 
 if __name__ == "__main__":
     unittest.main()

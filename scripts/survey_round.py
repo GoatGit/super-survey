@@ -16,9 +16,6 @@ from urllib.parse import urlsplit, urlunsplit
 LANGUAGES = ("en", "zh", "ja")
 MODES = ("quick", "standard", "deep")
 REPORT_SCHEMA_VERSION = 4
-MIN_REPORT_SUBSTANTIVE_LINES = 20
-REPORT_PASS_SCORE = 90
-REPORT_CONDITIONAL_SCORE = 80
 REGISTRY_FILES = ("sources.jsonl", "claims.jsonl", "evidence.jsonl")
 WORKFLOW_STATES = {
     "planning",
@@ -685,6 +682,8 @@ LABELS = {
             "Incumbent",
             "Compliance",
             "Alternative",
+            "Implied expectation reverse-check",
+            "Constraint branch",
             "Falsifier",
         ],
         "personas": [
@@ -1100,7 +1099,7 @@ LABELS = {
             "仅作附录：选项、情景或替代路径，并写明优缺点和触发条件",
             "仅作附录：来源清单、URL、检查日期和 companion/indexing 备注",
         ],
-        "probes": ["买方", "痛点", "触发事件", "数据", "分发", "既有玩家", "合规", "替代解释", "证伪条件"],
+        "probes": ["买方", "痛点", "触发事件", "数据", "分发", "既有玩家", "合规", "替代解释", "隐含预期反推", "约束分支", "证伪条件"],
         "personas": ["怀疑的买方", "头部竞品策略负责人", "分发现实主义者", "合规审查者", "构建/运营负责人"],
     },
     "ja": {
@@ -1517,6 +1516,8 @@ LABELS = {
             "既存企業",
             "コンプライアンス",
             "代替説明",
+            "暗黙期待の逆算チェック",
+            "制約分岐",
             "反証条件",
         ],
         "personas": ["懐疑的な買い手", "既存大手の戦略担当", "流通の現実主義者", "コンプライアンス審査者", "構築/運用担当"],
@@ -1925,13 +1926,6 @@ def has_any_heading(text: str, heading: str) -> bool:
     return has_heading(text, heading)
 
 
-def report_has_v2_headings(path: Path, label: dict[str, object]) -> bool:
-    if not path.exists():
-        return False
-    text = path.read_text(encoding="utf-8")
-    return all(has_any_heading(text, heading) for heading in label["report_headings"])
-
-
 def parse_report_score(text: str, heading: str) -> int | None:
     body = section_body(text, heading)
     if body is None:
@@ -2029,13 +2023,57 @@ def validate_quality_gate_subscores(
 RESIDUAL_KEYS = ("r_q", "r_c", "r_e", "r_h", "r_a", "r_s", "r_j")
 
 
-def parse_residual_vector(text: str) -> dict[str, int]:
+RESIDUAL_LINE_PREFIX = re.compile(
+    r"^\s*[-*]?\s*(?:Residual vector|残差向量|残差ベクトル)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_residual_values_from_text(text: str) -> dict[str, int]:
     values: dict[str, int] = {}
     for key in RESIDUAL_KEYS:
-        match = re.search(rf"{re.escape(key)}\s*[:=]\s*([0-3])\b", text, flags=re.IGNORECASE)
-        if match:
-            values[key] = int(match.group(1))
+        matches = list(
+            re.finditer(
+                rf"(?<![A-Za-z0-9_]){re.escape(key)}\s*[:=]\s*([0-3])\b",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+        if matches:
+            values[key] = int(matches[-1].group(1))
     return values
+
+
+def parse_residual_vector(text: str) -> dict[str, int]:
+    explicit_lines: list[str] = []
+    multi_key_lines: list[str] = []
+    for line in text.splitlines():
+        found = _extract_residual_values_from_text(line)
+        if not found:
+            continue
+        if RESIDUAL_LINE_PREFIX.match(line):
+            explicit_lines.append(line)
+        elif len(found) >= 2:
+            multi_key_lines.append(line)
+    if explicit_lines:
+        parsed = _extract_residual_values_from_text(explicit_lines[-1])
+        if len(parsed) == len(RESIDUAL_KEYS):
+            return parsed
+    if multi_key_lines:
+        parsed = _extract_residual_values_from_text(multi_key_lines[-1])
+        if len(parsed) == len(RESIDUAL_KEYS):
+            return parsed
+    return _extract_residual_values_from_text(text)
+
+
+TEMPLATE_CHOICE_PLACEHOLDER = re.compile(
+    r"^(?:yes|no|pass|fail|pending|是|否|はい|いいえ|なし)\s*/",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_template_choice_placeholder(value: str) -> bool:
+    return TEMPLATE_CHOICE_PLACEHOLDER.match(value.strip()) is not None
 
 
 def body_has_yes(body: str, label_pattern: str) -> bool:
@@ -2043,9 +2081,13 @@ def body_has_yes(body: str, label_pattern: str) -> bool:
     if not match:
         return False
     value = match.group(1).strip().lower()
-    if "/" in value:
+    if _is_template_choice_placeholder(value):
         return False
-    return value.startswith("yes") or value.startswith("是") or value.startswith("はい")
+    return (
+        re.match(r"^yes(?:\b|[\s.,;:)（(，。；：]|$)", value) is not None
+        or re.match(r"^是(?:[\s.,;:)（(，。；：]|$)", value) is not None
+        or re.match(r"^はい(?:[\s.,;:)（(、。；：]|$)", value) is not None
+    )
 
 
 def body_has_no(body: str, label_pattern: str) -> bool:
@@ -2053,9 +2095,14 @@ def body_has_no(body: str, label_pattern: str) -> bool:
     if not match:
         return False
     value = match.group(1).strip().lower()
-    if "/" in value:
+    if _is_template_choice_placeholder(value):
         return False
-    return value.startswith("no") or value.startswith("否") or value.startswith("いいえ") or value.startswith("なし")
+    return (
+        re.match(r"^no(?:\b|[\s.,;:)（(，。；：]|$)", value) is not None
+        or re.match(r"^否(?:[\s.,;:)（(，。；：]|$)", value) is not None
+        or value.startswith("いいえ")
+        or value.startswith("なし")
+    )
 
 
 def body_has_status(body: str, label_pattern: str, expected: str) -> bool:
@@ -2063,9 +2110,13 @@ def body_has_status(body: str, label_pattern: str, expected: str) -> bool:
     if not match:
         return False
     value = match.group(1).strip().lower().strip(".。；; ")
-    if "/" in value:
+    if _is_template_choice_placeholder(value):
         return False
-    return value == expected.lower()
+    expected_lower = expected.lower()
+    return (
+        value == expected_lower
+        or re.match(rf"^{re.escape(expected_lower)}(?:\s*\(|\s*[,，;；—–-]|$)", value) is not None
+    )
 
 
 def body_has_status_any(body: str, label_patterns: tuple[str, ...], expected: str) -> bool:
@@ -2568,14 +2619,51 @@ def is_placeholder_dimension(text: str) -> bool:
     )
 
 
+CJK_NON_CONJUNCTION_HE_PATTERNS = (
+    "中和",
+    "总和",
+    "飽和",
+    "饱和",
+    "求和",
+    "亲和",
+    "温和",
+    "和解",
+    "和谐",
+    "缓和",
+    "调和",
+    "平和",
+)
+
+
+def _split_trailing_cjk_conjunction(part: str) -> list[str]:
+    if "以及" in part:
+        return [piece.strip() for piece in part.split("以及") if piece.strip()]
+    if " と " in part:
+        return [piece.strip() for piece in part.split(" と ") if piece.strip()]
+    for conj in ("和", "及"):
+        if conj not in part:
+            continue
+        if conj == "和" and any(compound in part for compound in CJK_NON_CONJUNCTION_HE_PATTERNS):
+            continue
+        left, right = part.rsplit(conj, 1)
+        left_clean = left.strip()
+        right_clean = right.strip()
+        if len(left_clean) >= 2 and len(right_clean) >= 2:
+            return [left_clean, right_clean]
+    return [part]
+
+
 def split_framework_dimensions(fragment: str) -> list[str]:
     fragment = fragment.strip()
     fragment = re.split(r"[。.!！]\s*", fragment, maxsplit=1)[0]
     fragment = re.sub(r"\s+(?:and)\s+", ", ", fragment, flags=re.IGNORECASE)
-    fragment = re.sub(r"(?:以及|和|及|と)", "、", fragment)
+    fragment = re.sub(r"以及", "、", fragment)
+    raw_parts = [raw_part for raw_part in re.split(r"[、,，;；\n]+", fragment) if raw_part.strip()]
+    if len(raw_parts) >= 2:
+        raw_parts = raw_parts[:-1] + _split_trailing_cjk_conjunction(raw_parts[-1])
     dimensions: list[str] = []
     seen: set[str] = set()
-    for raw_part in re.split(r"[、,，;；\n]+", fragment):
+    for raw_part in raw_parts:
         part = raw_part.strip(" \t\r\n-:：.。;；,，")
         part = re.sub(r"^(?:and|or)\s+", "", part, flags=re.IGNORECASE).strip()
         if not part or is_placeholder_dimension(part):
@@ -2621,14 +2709,6 @@ def extract_framework_dimensions_from_body(body: str) -> list[str]:
             dimensions.append(heading)
             seen.add(normalized)
     return dimensions
-
-
-def extract_framework_dimensions(text: str, label: dict[str, object]) -> list[str]:
-    method_heading = str(label["report_headings"][2])
-    body = section_body(text, method_heading) or ""
-    if not body:
-        return []
-    return extract_framework_dimensions_from_body(body)
 
 
 def extract_brief_framework_dimensions(text: str, label: dict[str, object]) -> list[str]:
@@ -2841,6 +2921,36 @@ def validate_workflow_state_notes(
         )
 
 
+def framework_refinement_effective_round(
+    index_path: Path,
+    label: dict[str, object],
+    brief_dimensions: list[str],
+    effective_dimensions: list[str],
+    rounds: list[int],
+) -> int | None:
+    if normalized_dimension_set(effective_dimensions) == normalized_dimension_set(brief_dimensions):
+        return None
+    if index_path.exists():
+        text = index_path.read_text(encoding="utf-8")
+        refinement_heading = str(label["index_headings"][8])
+        body = section_body(text, refinement_heading) or ""
+        raw_round = line_value_after_label(
+            body,
+            (
+                r"Effective from round",
+                r"生效轮次",
+                r"適用開始ラウンド",
+            ),
+        )
+        if raw_round:
+            match = re.search(r"\b(\d+)\b", raw_round)
+            if match and int(match.group(1)) >= 1:
+                return int(match.group(1))
+    if not rounds:
+        return None
+    return rounds[-1]
+
+
 def check_index_framework_refinement(
     errors: list[str],
     index_path: Path,
@@ -2988,14 +3098,54 @@ def strip_urls_and_code(text: str) -> str:
     return text
 
 
-def unresolved_registry_citation_ids(text: str) -> list[str]:
+DOMAIN_TOKEN_PREFIX_RE = re.compile(
+    r"(?:microsoft\s+365|office\s+365|m365|aws|ec2|comac|cefr|xeon|visa|boeing|airbus|"
+    r"evidence\s+level|level|tier|plan|grade|series|class|type|model|version|"
+    r"证据等级|等级|级别|套餐|型号)\s+$",
+    flags=re.IGNORECASE,
+)
+
+
+def registered_citation_ids(survey_dir: Path) -> set[str]:
+    ids: set[str] = set()
+    for filename, field in (("claims.jsonl", "claim_id"), ("evidence.jsonl", "evidence_id")):
+        for row in safe_read_jsonl(survey_dir / filename):
+            raw_id = row.get(field)
+            if isinstance(raw_id, str) and re.fullmatch(r"[CE]\d+", raw_id.strip()):
+                ids.add(raw_id.strip())
+    return ids
+
+
+def unresolved_registry_citation_ids(
+    text: str,
+    registered_ids: set[str] | None = None,
+) -> list[str]:
     scan_text = strip_urls_and_code(text)
-    ids = set(re.findall(r"(?<![A-Za-z0-9_-])([CE]\d+)(?![A-Za-z0-9_-])", scan_text))
+    ids: set[str] = set()
+    for match in re.finditer(r"(?<![A-Za-z0-9_-])([CE]\d+)(?![A-Za-z0-9_-])", scan_text):
+        token = match.group(1)
+        if registered_ids and token not in registered_ids:
+            continue
+        start = match.start(1)
+        end = match.end(1)
+        prefix_window = scan_text[max(0, start - 32) : start]
+        wrapped_as_citation = (
+            (start > 0 and scan_text[start - 1] in "([/")
+            or (end < len(scan_text) and scan_text[end] in ")]/")
+        )
+        if not wrapped_as_citation and DOMAIN_TOKEN_PREFIX_RE.search(prefix_window):
+            continue
+        ids.add(token)
     return sorted(ids, key=lambda value: (value[0], int(value[1:])))
 
 
-def validate_report_standalone_citations(errors: list[str], text: str) -> None:
-    unresolved_ids = unresolved_registry_citation_ids(text)
+def validate_report_standalone_citations(
+    errors: list[str],
+    text: str,
+    survey_dir: Path | None = None,
+) -> None:
+    reg_ids = registered_citation_ids(survey_dir) if survey_dir is not None else None
+    unresolved_ids = unresolved_registry_citation_ids(text, registered_ids=reg_ids or None)
     if unresolved_ids:
         errors.append(
             "report.md: replace registry IDs with standalone source links instead of C/E IDs: "
@@ -3093,41 +3243,6 @@ def validate_report_registry_traceability(errors: list[str], text: str, survey_d
             "report.md: Decision-Critical Claims must map supported/partial/contested claims to standalone source URLs: "
             + ", ".join(missing_claims[:5])
         )
-
-
-def validate_dimension_body_depth(
-    errors: list[str],
-    path_name: str,
-    section_heading: str,
-    body: str,
-    dimensions: list[str],
-) -> None:
-    subheadings = section_subheadings(body)
-    for dimension in dimensions:
-        matching_heading = next(
-            (
-                heading
-                for heading in subheadings
-                if normalize_dimension_text(dimension) in normalize_dimension_text(heading)
-            ),
-            None,
-        )
-        if not matching_heading:
-            continue
-        dimension_body = body_for_subheading(body, matching_heading)
-        if prose_character_count(dimension_body) < 80:
-            errors.append(
-                f"{path_name}: {section_heading} dimension '{dimension}' needs substantive prose, not just a heading or audit note"
-            )
-
-
-def top_level_headings_before_appendix(text: str, appendix_heading: str) -> list[str]:
-    body = report_body_before_appendix(text, appendix_heading)
-    return [
-        match.group(1).strip()
-        for match in re.finditer(r"^##\s+(.+?)\s*$", body, flags=re.MULTILINE)
-        if not is_placeholder_dimension(match.group(1).strip())
-    ]
 
 
 def headings_before_appendix(text: str, appendix_heading: str) -> list[str]:
@@ -3240,7 +3355,7 @@ def validate_report_quality(
     validate_report_removed_headings(errors, text, label)
     validate_report_framework_dimension_chapters(errors, text, label, framework_dimensions)
     validate_report_prose_first(errors, text, label)
-    validate_report_standalone_citations(errors, text)
+    validate_report_standalone_citations(errors, text, survey_dir)
     validate_report_registry_traceability(errors, text, survey_dir)
 
     appendix_heading = str(label["appendix_start_heading"])
@@ -5330,8 +5445,8 @@ def evaluate_decision_state(
                     a: sum(u_mat[a][i] * probs[i] for i in range(len(scenarios)))
                     for a in actions
                 }
-                if cvar_by_action is not None and base_feasible:
-                    frontier, switches = compute_mean_cvar_frontier(base_feasible, eu_by_action, cvar_by_action)
+                if cvar_by_action is not None and pre_cvar_feasible:
+                    frontier, switches = compute_mean_cvar_frontier(pre_cvar_feasible, eu_by_action, cvar_by_action)
                     lagrangian_duality["mean_cvar_frontier"] = frontier
                     lagrangian_duality["critical_switching_lambdas"] = switches
 
@@ -5360,26 +5475,55 @@ def evaluate_decision_state(
                     if cvar_limit_val is not None and cvar_by_action is not None and pre_cvar_feasible:
                         unc_best = max(pre_cvar_feasible, key=lambda a: eu_by_action[a])
                         cvar_slack = cvar_limit_val - cvar_by_action[best_action]
-                        is_binding = (cvar_by_action[unc_best] > cvar_limit_val + 1e-12) or (abs(cvar_slack) <= 1e-9)
-                        shadow_lb = 0.0
+                        is_binding = (eu_by_action[unc_best] > best_eu + 1e-12) or (abs(cvar_slack) <= 1e-9)
+                        shadow_lb: float | None = 0.0
+                        nonconvex_gap = False
                         if is_binding:
-                            for f_item in lagrangian_duality.get("mean_cvar_frontier", []):  # type: ignore[union-attr]
-                                if isinstance(f_item, dict) and f_item.get("action") == best_action:
-                                    shadow_lb = float(f_item.get("lambda_min") or 0.0)
-                                    break
+                            matched_frontier = next(
+                                (
+                                    f_item
+                                    for f_item in lagrangian_duality.get("mean_cvar_frontier", [])  # type: ignore[union-attr]
+                                    if isinstance(f_item, dict) and f_item.get("action") == best_action
+                                ),
+                                None,
+                            )
+                            if matched_frontier is not None:
+                                shadow_lb = round(float(matched_frontier.get("lambda_min") or 0.0), 6)
+                            else:
+                                shadow_lb = None
+                                nonconvex_gap = True
                         constraint_status["cvar_limit"] = {
                             "status": "binding" if is_binding else "slack",
                             "limit": round(cvar_limit_val, 6),
                             "optimal_usage": round(cvar_by_action[best_action], 6),
                             "slack": round(cvar_slack, 6),
-                            "supporting_shadow_price": round(shadow_lb, 6),
+                            "supporting_shadow_price": shadow_lb,
+                            "nonconvex_duality_gap": nonconvex_gap,
                             "complementary_slackness_zero_voi": not is_binding,
                         }
                     if parsed_resources and base_feasible:
-                        unc_base_best = max(base_feasible, key=lambda a: eu_by_action[a])
-                        for r_name, lim_f, usage_map in parsed_resources:
+                        for r_idx, (r_name, lim_f, usage_map) in enumerate(parsed_resources):
+                            relaxed_feasible = [
+                                a
+                                for a in base_feasible
+                                if all(
+                                    other_usage[a] <= other_lim + 1e-12
+                                    for other_idx, (_, other_lim, other_usage) in enumerate(parsed_resources)
+                                    if other_idx != r_idx
+                                )
+                                and (
+                                    cvar_limit_val is None
+                                    or cvar_by_action is None
+                                    or cvar_by_action[a] <= cvar_limit_val + 1e-12
+                                )
+                            ]
+                            relaxed_best_eu = (
+                                max(eu_by_action[a] for a in relaxed_feasible)
+                                if relaxed_feasible
+                                else best_eu
+                            )
                             r_slack = lim_f - usage_map[best_action]
-                            r_binding = (usage_map[unc_base_best] > lim_f + 1e-12) or (abs(r_slack) <= 1e-9)
+                            r_binding = (relaxed_best_eu > best_eu + 1e-12) or (abs(r_slack) <= 1e-9)
                             constraint_status[r_name] = {
                                 "status": "binding" if r_binding else "slack",
                                 "limit": round(lim_f, 6),
@@ -5417,7 +5561,9 @@ def evaluate_decision_state(
             if raw_cand_cols is not None:
                 if not isinstance(raw_cand_cols, dict):
                     errors.append("decision-state.json: candidate_columns must be an object keyed by new candidate action name")
-                elif u_mat is not None and probs is not None and eu_by_action is not None and active_feasible:
+                elif u_mat is None or probs is None:
+                    errors.append("decision-state.json: candidate_columns requires utility_matrix/loss_matrix and scenario_probs")
+                elif eu_by_action is not None and active_feasible:
                     col_names = [str(k).strip() for k in raw_cand_cols.keys() if str(k).strip()]
                     col_u = _parse_action_scenario_matrix(raw_cand_cols, col_names, scenarios, "candidate_columns", errors)
                     if col_u is not None:
@@ -5461,7 +5607,9 @@ def evaluate_decision_state(
             if raw_cuts is not None:
                 if not isinstance(raw_cuts, list):
                     errors.append("decision-state.json: adversarial_cuts must be a list of cut objects")
-                elif u_mat is not None and best_action is not None and active_feasible:
+                elif u_mat is None or probs is None:
+                    errors.append("decision-state.json: adversarial_cuts requires utility_matrix/loss_matrix and scenario_probs")
+                elif best_action is not None and active_feasible:
                     active_cuts: list[str] = []
                     redundant_cuts: list[str] = []
                     implausible_cuts: list[str] = []
@@ -5471,7 +5619,11 @@ def evaluate_decision_state(
                             errors.append(f"decision-state.json: adversarial_cuts[{c_idx}] must be an object")
                             continue
                         cut_id = str(cut.get("id") or cut.get("name") or f"cut_{c_idx + 1}")
-                        plausible = bool(cut.get("plausible", True))
+                        raw_plausible = cut.get("plausible", True)
+                        if not isinstance(raw_plausible, bool):
+                            errors.append(f"decision-state.json: adversarial_cuts['{cut_id}'].plausible must be a boolean")
+                            continue
+                        plausible = raw_plausible
                         cut_probs: list[float] | None = None
                         if "scenario_probs" in cut and cut.get("scenario_probs") is not None:
                             cut_probs = _parse_prob_vector(
@@ -5545,6 +5697,27 @@ def evaluate_decision_state(
                         )
 
     # 4. Research moves, Coupled Joint-Block Moves (BCD), Trust-Region Step Rejection & Proximal Pivot
+    def _parse_move_time_cost(move_obj: dict[str, object], label_prefix: str) -> float | None:
+        if "time_cost" in move_obj and move_obj.get("time_cost") is not None:
+            raw_tc = move_obj.get("time_cost")
+            if isinstance(raw_tc, bool) or not isinstance(raw_tc, (int, float)) or not math.isfinite(float(raw_tc)) or float(raw_tc) < 0.0:
+                errors.append(f"decision-state.json: {label_prefix}.time_cost must be a non-negative number")
+                return None
+            return float(raw_tc)
+        raw_time = move_obj.get("time", 0.0)
+        raw_delay = move_obj.get("delay_rate", 0.0)
+        if raw_time is None:
+            raw_time = 0.0
+        if raw_delay is None:
+            raw_delay = 0.0
+        if isinstance(raw_time, bool) or not isinstance(raw_time, (int, float)) or not math.isfinite(float(raw_time)) or float(raw_time) < 0.0:
+            errors.append(f"decision-state.json: {label_prefix}.time must be a non-negative number")
+            return None
+        if isinstance(raw_delay, bool) or not isinstance(raw_delay, (int, float)) or not math.isfinite(float(raw_delay)) or float(raw_delay) < 0.0:
+            errors.append(f"decision-state.json: {label_prefix}.delay_rate must be a non-negative number")
+            return None
+        return float(raw_time) * float(raw_delay)
+
     raw_moves = raw.get("research_moves", [])
     evaluated_moves: list[dict[str, object]] = []
     if not isinstance(raw_moves, list):
@@ -5563,16 +5736,9 @@ def evaluate_decision_state(
             if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(float(cost)) or float(cost) < 0.0:
                 errors.append(f"decision-state.json: research_moves['{move_id}'].cost must be a non-negative number")
                 continue
-            if "time_cost" in move and move.get("time_cost") is not None:
-                raw_tc = move.get("time_cost")
-                if isinstance(raw_tc, bool) or not isinstance(raw_tc, (int, float)) or not math.isfinite(float(raw_tc)) or float(raw_tc) < 0.0:
-                    errors.append(f"decision-state.json: research_moves['{move_id}'].time_cost must be a non-negative number")
-                    continue
-                time_cost = float(raw_tc)
-            else:
-                t_val = float(move.get("time", 0.0) or 0.0)
-                d_val = float(move.get("delay_rate", 0.0) or 0.0)
-                time_cost = t_val * d_val
+            time_cost = _parse_move_time_cost(move, f"research_moves['{move_id}']")
+            if time_cost is None:
+                continue
             kind = str(move.get("kind") or "desk").strip().lower()
             if kind not in {"desk", "external"}:
                 errors.append(f"decision-state.json: research_moves['{move_id}'].kind must be 'desk' or 'external'")
@@ -5618,15 +5784,14 @@ def evaluate_decision_state(
                 if isinstance(j_cost, bool) or not isinstance(j_cost, (int, float)) or not math.isfinite(float(j_cost)) or float(j_cost) < 0.0:
                     errors.append(f"decision-state.json: joint_moves['{j_id}'].cost must be a non-negative number")
                     continue
-                raw_jtc = jmove.get("time_cost", 0.0)
-                if isinstance(raw_jtc, bool) or not isinstance(raw_jtc, (int, float)) or not math.isfinite(float(raw_jtc)) or float(raw_jtc) < 0.0:
-                    errors.append(f"decision-state.json: joint_moves['{j_id}'].time_cost must be a non-negative number")
+                j_tc = _parse_move_time_cost(jmove, f"joint_moves['{j_id}']")
+                if j_tc is None:
                     continue
                 j_kind = str(jmove.get("kind") or "desk").strip().lower()
                 if j_kind not in {"desk", "external"}:
                     errors.append(f"decision-state.json: joint_moves['{j_id}'].kind must be 'desk' or 'external'")
                     continue
-                j_nv = float(j_evsi) - float(j_cost) - float(raw_jtc)
+                j_nv = float(j_evsi) - float(j_cost) - j_tc
                 evaluated_joint_moves.append(
                     {
                         "id": j_id,
@@ -5634,7 +5799,7 @@ def evaluate_decision_state(
                         "kind": j_kind,
                         "evsi": round(float(j_evsi), 6),
                         "cost": round(float(j_cost), 6),
-                        "time_cost": round(float(raw_jtc), 6),
+                        "time_cost": round(j_tc, 6),
                         "net_value": round(j_nv, 6),
                     }
                 )
@@ -5850,7 +6015,8 @@ def evaluate_decision_state(
     summary: dict[str, object] = {
         "mode": mode,
         "actions": actions,
-        "feasible_actions": feasible_actions,
+        "base_feasible_actions": base_feasible,
+        "feasible_actions": active_feasible,
         "blocking_hard_constraints": blocking_global_hc,
         "hard_constraints_pass": hard_constraints_pass,
         "residuals": residuals,
@@ -6044,7 +6210,21 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
     check_premature_report(errors, survey_dir, rounds, mode, label)
     validate_workflow_state_notes(errors, survey_dir, index_path, label, schema_version, mode, rounds, final=final)
 
+    refinement_effective_round = framework_refinement_effective_round(
+        index_path,
+        label,
+        framework_dimensions,
+        effective_framework_dimensions,
+        rounds,
+    )
+
     for round_number in rounds:
+        is_latest_round = round_number == rounds[-1]
+        round_dimensions = (
+            effective_framework_dimensions
+            if refinement_effective_round is None or round_number >= refinement_effective_round
+            else framework_dimensions
+        )
         prefix = f"{round_number:02d}"
         quick_path = quick_round_path(survey_dir, round_number)
         if mode == "quick" and quick_path.exists():
@@ -6053,7 +6233,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             if quick_source_body is not None:
                 check_source_scope_notes(warnings, quick_path, quick_source_body, str(label["quick_round_headings"][2]))
             if schema_version >= REPORT_SCHEMA_VERSION:
-                validate_quick_round_stopping_gate(errors, quick_path, label, final=final)
+                validate_quick_round_stopping_gate(errors, quick_path, label, final=final and is_latest_round)
             continue
         evidence_plan_path = survey_dir / f"{prefix}-evidence-plan.md"
         check_required_file(errors, evidence_plan_path, list(label["evidence_plan_headings"]), language)
@@ -6061,7 +6241,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             errors,
             evidence_plan_path,
             str(label["evidence_plan_headings"][-1]),
-            effective_framework_dimensions,
+            round_dimensions,
         )
         research_path = survey_dir / f"{prefix}-research.md"
         check_required_file(errors, research_path, list(label["research_headings"]), language)
@@ -6070,7 +6250,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             errors,
             research_path,
             str(label["research_headings"][3]),
-            effective_framework_dimensions,
+            round_dimensions,
         )
         brainstorm_path = survey_dir / f"{prefix}-brainstorm.md"
         check_required_file(errors, brainstorm_path, list(label["brainstorm_headings"]), language)
@@ -6078,7 +6258,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             errors,
             brainstorm_path,
             str(label["brainstorm_headings"][3]),
-            effective_framework_dimensions,
+            round_dimensions,
         )
         redteam_path = survey_dir / f"{prefix}-redteam.md"
         check_required_file(errors, redteam_path, list(label["redteam_headings"]), language)
@@ -6086,7 +6266,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             errors,
             redteam_path,
             str(label["redteam_headings"][0]),
-            effective_framework_dimensions,
+            round_dimensions,
         )
         synthesis_path = survey_dir / f"{prefix}-synthesis.md"
         check_required_file(errors, synthesis_path, list(label["synthesis_headings"]), language)
@@ -6094,7 +6274,7 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             errors,
             synthesis_path,
             str(label["synthesis_headings"][3]),
-            effective_framework_dimensions,
+            round_dimensions,
         )
         evolver_path = survey_dir / f"{prefix}-evolver.md"
         check_required_file(errors, evolver_path, required_evolver_headings(label, schema_version), language)
@@ -6102,10 +6282,10 @@ def check_survey(args: argparse.Namespace, *, final: bool = False) -> None:
             errors,
             evolver_path,
             str(label["evolver_headings"][4]),
-            effective_framework_dimensions,
+            round_dimensions,
         )
         if schema_version >= REPORT_SCHEMA_VERSION:
-            validate_evolver_residual_and_voi(errors, evolver_path, label, final=final)
+            validate_evolver_residual_and_voi(errors, evolver_path, label, final=final and is_latest_round)
     if rounds:
         latest_evolver_path = decision_artifact_path(survey_dir, rounds[-1], mode)
         validate_evolver_gate(errors, warnings, latest_evolver_path, label, final=final)
@@ -6211,10 +6391,10 @@ def validate_finalization_readiness(
         )
     validate_index_residual_and_hard_gates(errors, survey_dir / "index.md", label, final=True)
     validate_index_evolver_gate_parity(errors, survey_dir / "index.md", latest_decision_path, mode, label)
-    if mode == "quick":
+    if latest_decision_path.name.endswith("-round.md"):
         validate_quick_round_stopping_gate(
             errors,
-            quick_round_path(survey_dir, rounds[-1]),
+            latest_decision_path,
             label,
             final=True,
         )
@@ -6226,13 +6406,25 @@ def validate_finalization_readiness(
             final=True,
         )
     if decision_state_path(survey_dir).exists():
-        _state_summary, state_errors = evaluate_decision_state(
+        state_summary, state_errors = evaluate_decision_state(
             survey_dir,
             mode,
             language_from_label(label),
             final=False,
         )
         errors.extend(state_errors)
+        lex_gate = state_summary.get("lexicographic_gate") if isinstance(state_summary, dict) else None
+        if isinstance(lex_gate, dict):
+            for tier_key in (
+                "tier_1_hard_constraints",
+                "tier_2_residual_ceiling",
+                "tier_3_stopping_net_value",
+            ):
+                if not lex_gate.get(tier_key, False):
+                    errors.append(
+                        f"decision-state.json: finalize-report blocked at {tier_key}"
+                    )
+                    break
 
 
 def finalize_report(args: argparse.Namespace) -> None:

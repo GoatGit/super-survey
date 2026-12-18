@@ -55,6 +55,7 @@ surveys/YYYY-MM-DD-topic-slug/
 ├── claims.jsonl
 ├── evidence.jsonl
 ├── index.md
+├── decision-state.json    # 可选；确定性决策优化与门禁校验状态
 ├── report.md              # 仅最终产物；停止门通过后创建
 └── .super-survey.json
 ```
@@ -104,6 +105,7 @@ python3 scripts/survey_round.py brainstorm surveys/2026-06-13-ai-招聘助手 1
 python3 scripts/survey_round.py redteam surveys/2026-06-13-ai-招聘助手 1
 python3 scripts/survey_round.py synthesis surveys/2026-06-13-ai-招聘助手 1
 python3 scripts/survey_round.py evolve surveys/2026-06-13-ai-招聘助手 1
+python3 scripts/survey_round.py compute-state surveys/2026-06-13-ai-招聘助手
 python3 scripts/survey_round.py check surveys/2026-06-13-ai-招聘助手
 python3 scripts/survey_round.py finalize-report surveys/2026-06-13-ai-招聘助手
 python3 scripts/survey_round.py check-final surveys/2026-06-13-ai-招聘助手
@@ -128,6 +130,8 @@ python3 scripts/survey_round.py validate-evidence surveys/2026-06-13-ai-招聘�
 - `finalize-report`：只有最新进化器决策是 `Final` 或 `Kill` 且最终化就绪门通过后，才创建 `report.md`。
 - `check-final`：在 `check` 的基础上，额外检查最终 `report.md`、正文优先规则、记录在 `index.md` 的对应模式质量分、残差门和硬约束门，以及最新进化器原始决策必须是 `Final` 或 `Kill`。
 - `upgrade-report`：把旧报告追加为完整 report schema。旧的六章节报告可读，但不能通过最终门，升级后还需要补全新章节内容。
+- `recommend-mode`：根据 `--text`、`--file` 或主题文本推荐 `quick`、`standard` 或 `deep`，并阻止高风险请求降级为 `quick`。
+- `compute-state`：确定性计算并校验可选 `decision-state.json`（可行域 `F(C)`、`EVPI`、`CVaR`、Mean–CVaR 临界切换乘子、最小最大后悔、互补松弛、列生成、切平面分离、信任域步长、联合块 `NV(d)`、同源聚类、Brier/ECE 校准与四级词典序门禁）。
 - `validate-evidence`：只用于专项调试 `sources.jsonl`、`claims.jsonl` 和 `evidence.jsonl`；正常轮次校验使用 `check` / `check-final`。
 
 当最新决策是 `Keep`、`Narrow` 或 `Pivot` 时，`check` 可以带继续提示通过，方便进入下一轮，而不是诱导 agent 过早改成 `Kill`。轮次必须是正整数。
@@ -264,7 +268,7 @@ README 只说明操作形状；完整 agent 检查清单位于 `SKILL.md`。
 
 模式门限是硬门：`quick >=80`、`standard >=90`、`deep >=95`。最终报告低于所选模式门限时，必须围绕最低分维度继续下一轮。helper 只用进化器原始决策、质量分门限、残差门和硬约束门判断是否停止，不把 `report.md` 里的“未来披露”或“外部验证”等解释性文字当成停止规则。
 
-残差向量是论文“残差驱动的证据迭代”的操作化版本。`r_q` 表示问题框架，`r_c` 表示约束，`r_e` 表示证据，`r_h` 表示假设，`r_a` 表示对抗检验，`r_s` 表示敏感性，`r_j` 表示行动可执行性。任何残差为 `3` 都是决策级缺口。若存在可通过桌面研究降低该缺口的具体动作，且 VOI 大于成本，就继续；只有当没有残差为 `3`、硬约束通过、剩余桌面研究 VOI 低于成本时，才进入最终报告。
+残差向量是论文“残差驱动的证据迭代”的操作化版本。`r_q` 表示问题框架，`r_c` 表示约束，`r_e` 表示证据，`r_h` 表示假设，`r_a` 表示对抗检验，`r_s` 表示敏感性，`r_j` 表示行动可执行性。在 `0–3` 序数刻度中，`2` 表示决策级缺口，`3` 表示严重阻断缺口。若存在可通过桌面研究降低阻断或决策级缺口的具体动作，且 VOI 大于成本，就继续；只有在严格词典序门禁下满足硬约束通过、`r_q <= 1`、没有残差为 `3`、剩余桌面研究 VOI 低于成本且最终质量分达到模式门限（或已校准覆盖值）时，才进入最终交付。
 
 原始进化器决策是机器可读行，不是本地化散文。无论报告语言是什么，`决策` 标题下的第一条非空行都必须严格写成 `Keep`、`Narrow`、`Pivot`、`Kill` 或 `Final` 之一；中文解释写在下一行之后。
 
@@ -340,6 +344,7 @@ python3 -m py_compile scripts/survey_round.py
 ```text
 SKILL.md                         # agent skill 说明
 scripts/survey_round.py           # 调研产物生成器和校验器
+references/artifact-contracts.md  # 各阶段产物详细契约
 references/lightweight-evolver.md # 轻量进化器流程
 references/research-quality.md    # 证据质量参考
 agents/openai.yaml                # 技能 UI 元数据

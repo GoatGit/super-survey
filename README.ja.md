@@ -55,6 +55,7 @@ surveys/YYYY-MM-DD-topic-slug/
 ├── claims.jsonl
 ├── evidence.jsonl
 ├── index.md
+├── decision-state.json    # 任意; 決定論的な最適化・ゲート監査状態
 ├── report.md              # final-only; 停止ゲート通過後に作成
 └── .super-survey.json
 ```
@@ -104,6 +105,7 @@ python3 scripts/survey_round.py brainstorm surveys/2026-06-13-ai採用エージ�
 python3 scripts/survey_round.py redteam surveys/2026-06-13-ai採用エージェント 1
 python3 scripts/survey_round.py synthesis surveys/2026-06-13-ai採用エージェント 1
 python3 scripts/survey_round.py evolve surveys/2026-06-13-ai採用エージェント 1
+python3 scripts/survey_round.py compute-state surveys/2026-06-13-ai採用エージェント
 python3 scripts/survey_round.py check surveys/2026-06-13-ai採用エージェント
 python3 scripts/survey_round.py finalize-report surveys/2026-06-13-ai採用エージェント
 python3 scripts/survey_round.py check-final surveys/2026-06-13-ai採用エージェント
@@ -128,6 +130,8 @@ python3 scripts/survey_round.py validate-evidence surveys/2026-06-13-ai採用エ
 - `finalize-report`: 最新エボルバー判断が `Final` または `Kill` で、finalization readiness gate を通過した場合だけ `report.md` を作成します。
 - `check-final`: `check` の内容に加えて、最終 `report.md`、prose-first ルール、`index.md` に記録されたモード別品質スコア、残差ゲート、ハード制約ゲート、最新エボルバー判断が `Final` または `Kill` であることを検証します。
 - `upgrade-report`: 古いレポートに完全な report schema を追加します。古い 6 セクションのレポートは読めますが final gate は通過できません。アップグレード後は新しいセクションを埋めてください。
+- `recommend-mode`: `--text`、`--file`、またはトピック文字列から `quick` / `standard` / `deep` を推奨し、高リスク行動が `quick` に降格されるのを防ぎます。
+- `compute-state`: 任意の `decision-state.json` を決定論的に評価します（実行可能集合 `F(C)`、`EVPI`、`CVaR`、Mean–CVaR 臨界切替乗数、ミニマックス後悔、相補スラック性、列生成、切平面分離、信頼領域ステップ、結合ブロック `NV(d)`、独立ソースクラスタ、Brier/ECE 較正、4 層辞書式ゲート）。
 - `validate-evidence`: `sources.jsonl`、`claims.jsonl`、`evidence.jsonl` の直接デバッグ専用です。通常のラウンド検証は `check` / `check-final` を使います。
 
 最新判断が `Keep`、`Narrow`、または `Pivot` の場合、`check` は継続 warning 付きで成功できます。これにより、早すぎる `Kill` を誘導せず次ラウンドへ進めます。ラウンド番号は正の整数である必要があります。
@@ -264,7 +268,7 @@ Workflow state は最新ゲートと一致している必要があります。`K
 
 モードしきい値はハードゲートです。`quick >=80`、`standard >=90`、`deep >=95`。最終レポートが選択モードのしきい値を下回る場合、最低スコア領域に焦点を当てて次のラウンドを続けます。ヘルパーは停止判断に、生のエボルバー判断、スコアしきい値、残差ゲート、ハード制約ゲートだけを使います。`report.md` の「将来の開示」や「外部検証」といった説明文は停止ルールとして解析しません。
 
-残差ベクトルは、論文の「残差駆動の証拠反復」を運用化したものです。`r_q` は問いのフレーミング、`r_c` は制約、`r_e` は証拠、`r_h` は仮説、`r_a` は対抗検証、`r_s` は感度、`r_j` は実行可能性を表します。いずれかの残差が `3` なら意思決定レベルのギャップです。そのギャップを desk research で減らせる具体的な行動があり、VOI がコストを上回るなら継続します。残差が `3` ではなく、ハード制約が通り、残りの desk research の VOI がコストを下回る場合にのみ最終レポートへ進みます。
+残差ベクトルは、論文の「残差駆動の証拠反復」を運用化したものです。`r_q` は問いのフレーミング、`r_c` は制約、`r_e` は証拠、`r_h` は仮説、`r_a` は対抗検証、`r_s` は感度、`r_j` は実行可能性を表します。`0–3` の順序尺度で、`2` は意思決定レベルのギャップ、`3` は重大なブロッキングギャップです。そのギャップを desk research で減らせる具体的な行動があり、VOI がコストを上回るなら継続します。厳密な辞書式ゲートのもとで、ハード制約が通り、`r_q <= 1`、残差が `3` ではなく、残りの desk research の VOI がコストを下回り、最終品質スコアがモードしきい値（または較正済み上書き値）を満たす場合にのみ最終納品へ進みます。
 
 生のエボルバー判断は機械可読の行であり、ローカライズされた説明文ではありません。どの言語の成果物でも、`判断` 見出し下の最初の非空行は厳密に `Keep`、`Narrow`、`Pivot`、`Kill`、`Final` のいずれかにしてください。翻訳や説明はその次の行以降に書きます。
 
@@ -340,6 +344,7 @@ python3 -m py_compile scripts/survey_round.py
 ```text
 SKILL.md                         # agent skill 指示
 scripts/survey_round.py           # 調査成果物の生成・検証 CLI
+references/artifact-contracts.md  # 各段階成果物の詳細契約
 references/lightweight-evolver.md # 軽量エボルバーの手順
 references/research-quality.md    # 証拠品質リファレンス
 agents/openai.yaml                # スキル UI メタデータ

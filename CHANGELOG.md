@@ -24,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Validated `--date` as strict ISO `YYYY-MM-DD` and enforced path containment inside `surveys/` during `init`.
 - Preserved existing `.super-survey.json` mode/language metadata when re-running `init` on an existing survey directory.
 - Included quick-round and index template scaffold lines in `structural_values`, tightened `Decision-Critical Claims` appendix traceability, allowed nested subheadings inside report framework dimension chapters, and supported 3+ digit round detection.
+- Scoped final-round stopping gates and post-refinement framework dimension checks in `check` / `check-final` so multi-round surveys do not fail retroactively on earlier rounds' historical residuals or pre-refinement dimensions.
+- Fixed `evaluate_decision_state` to report post-resource/CVaR `feasible_actions`, compute the Mean–CVaR frontier over resource-feasible actions, diagnose binding vs slack constraints via leave-one-out relaxation, mark non-convex CVaR duality gaps explicitly instead of reporting `0.0`, and validate `time`/`delay_rate`, boolean `plausible`, and required matrices for `candidate_columns`/`adversarial_cuts`.
+- Hardened `parse_residual_vector`, `body_has_yes`/`body_has_no`, CJK `split_framework_dimensions`, `unresolved_registry_citation_ids`, `finalize-report` quick-split and Tier 1–3 alignment, template probe lists, and trilingual README / evolver contract docs; removed unused legacy symbols.
 
 ## [0.1.0] - 2026-07-07
 
